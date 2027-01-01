@@ -1,0 +1,1281 @@
+import { BOARD_COLS, BOARD_ROWS, isFrontline, PIECE_DEFS } from '../data/pieces';
+import type { BattleState, ChessMove, Coord, PieceType } from '../types/game';
+import {
+  applyAcidArrow,
+  applyBanishment,
+  applyBuildBarricade,
+  applyCastWard,
+  applyChainLightning,
+  applyCommandRetreat,
+  applyDispelMagic,
+  applyFireball,
+  applyHaste,
+  applyMagicArrow,
+  applyMagicBolts,
+  applyMagicStorm,
+  applyMirrorImage,
+  applyMistyStep,
+  applyMove,
+  applyPlaceTrap,
+  applyRevive,
+  applySanctuary,
+  applySlowSpell,
+  applySummon,
+  applyTelepathInvis,
+  applyTelepathMindControl,
+  applyTelepathStun,
+  applyThunderwave,
+  applyTransposition,
+  applyVampiricTouch,
+  applyWallOfStone,
+  applyWebSpell,
+  findLeader,
+  generateAllLegalMoves,
+  getAcidArrowTargets,
+  getBanishmentTargets,
+  getBarricadeSquares,
+  getChainLightningTargets,
+  getCommandRetreatTargets,
+  getDispelTargets,
+  getFireballOptions,
+  getHasteTargets,
+  getMagicArrowTargets,
+  getMagicBoltTargets,
+  getMagicStormOptions,
+  getMirrorImageTargets,
+  getMistyStepSquares,
+  getNecromancerSkeletonSources,
+  getRangedTargets,
+  getRevivableCaptured,
+  getReviveSquares,
+  getSanctuaryTargets,
+  getSlowCastTargets,
+  getSummonSquares,
+  getTelepathInvisTargets,
+  getTelepathMindControlTargets,
+  getTelepathStunTargets,
+  getThunderwaveTargets,
+  getTranspositionFirstTargets,
+  getTranspositionSecondTargets,
+  getTrapSquares,
+  getVampiricTouchTargets,
+  getWallOfStoneTargets,
+  getWardTargets,
+  getWebCastTargets,
+  homeRow,
+  needsPromotion,
+  promotionRow,
+} from './chess';
+
+export type AIAction =
+  | { kind: 'move'; move: ChessMove }
+  | { kind: 'revive'; healerUid: string; capturedUid: string; target: Coord }
+  | { kind: 'ranged'; shooterUid: string; target: Coord }
+  | { kind: 'magic_arrow'; archerUid: string; target: Coord }
+  | {
+      kind: 'summon';
+      casterUid: string;
+      spawnType: PieceType;
+      target: Coord;
+      source?: { kind: 'soul' | 'corpse'; id: string; label?: string };
+    }
+  | { kind: 'storm'; mageUid: string; center: Coord }
+  | { kind: 'bolts'; warlockUid: string; target: Coord }
+  | { kind: 'trap'; trapperUid: string; target: Coord }
+  | { kind: 'barricade'; builderUid: string; target: Coord }
+  | { kind: 'ward'; mageUid: string; target: Coord }
+  | { kind: 'telepath_mind_control'; telepathUid: string; target: Coord }
+  | { kind: 'telepath_stun'; telepathUid: string; target: Coord }
+  | { kind: 'telepath_invis'; telepathUid: string; target: Coord }
+  | { kind: 'sanctuary'; casterUid: string; target: Coord }
+  | { kind: 'command_retreat'; casterUid: string; target: Coord }
+  | { kind: 'fireball'; casterUid: string; center: Coord }
+  | { kind: 'thunderwave'; casterUid: string }
+  | { kind: 'web_spell'; casterUid: string; center: Coord }
+  | { kind: 'dispel_magic'; casterUid: string; target: Coord }
+  | { kind: 'misty_step'; casterUid: string; target: Coord }
+  | { kind: 'transposition'; casterUid: string; first: Coord; second: Coord }
+  | { kind: 'haste'; casterUid: string; target: Coord }
+  | { kind: 'slow'; casterUid: string; center: Coord }
+  | { kind: 'chain_lightning'; casterUid: string; target: Coord }
+  | { kind: 'acid_arrow'; casterUid: string; target: Coord }
+  | { kind: 'wall_of_stone'; casterUid: string; center: Coord; orientation: 'h' | 'v' }
+  | { kind: 'vampiric_touch'; casterUid: string; target: Coord }
+  | { kind: 'mirror_image'; casterUid: string; target: Coord }
+  | { kind: 'banishment'; casterUid: string; target: Coord };
+
+const INF = 1_000_000;
+
+function pickBestPromotion(type: PieceType): PieceType {
+  if (PIECE_DEFS[type].promotionOptions?.includes('queen')) return 'queen';
+  return PIECE_DEFS[type].promotionOptions?.[0] ?? 'queen';
+}
+
+export function evaluateState(state: BattleState): number {
+  let score = 0;
+  let enemyHeavyCount = 0;
+  let playerHeavyCount = 0;
+
+  for (const p of state.pieces) {
+    const def = PIECE_DEFS[p.type];
+    let val = p.isLeader ? 20000 : p.type === 'king' ? 320 : def.value;
+    val += p.revivesLeft * 95;
+    val += p.retreatsLeft * 42;
+    val += p.rangedAttacksLeft * 45;
+    val += p.specialChargesLeft * 55;
+    val += (p.bonusSpellChargesLeft ?? 0) * 60;
+    val += (p.wardsLeft ?? 0) * 58;
+    if ((p.hitsLeft ?? 1) > 1) val += ((p.hitsLeft ?? 1) - 1) * 55;
+    val += (p.stoneSummonsLeft ?? 0) * 40 + (p.ironSummonsLeft ?? 0) * 55;
+    if (p.archmageSpellsLeft) {
+      for (const charges of Object.values(p.archmageSpellsLeft)) {
+        val += (charges ?? 0) * 55;
+      }
+    }
+    val +=
+      (p.mindControlChargesLeft ?? 0) * 180 +
+      (p.stunChargesLeft ?? 0) * 40 +
+      (p.invisChargesLeft ?? 0) * 55 +
+      (p.mistyStepChargesLeft ?? 0) * 52 +
+      (p.transpositionChargesLeft ?? 0) * 58 +
+      (p.hasteChargesLeft ?? 0) * 62 +
+      (p.slowChargesLeft ?? 0) * 58 +
+      (p.chainLightningChargesLeft ?? 0) * 75 +
+      (p.wallChargesLeft ?? 0) * 52 +
+      (p.vampiricChargesLeft ?? 0) * 68 +
+      (p.mirrorImageChargesLeft ?? 0) * 60 +
+      (p.banishmentChargesLeft ?? 0) * 72;
+    if ((p.stunnedTurns ?? 0) > 0) {
+      val -= Math.min(240, Math.round(def.value * 0.35)) + (p.stunnedTurns ?? 0) * 18;
+    }
+    if ((p.invisibleTurns ?? 0) > 0) {
+      val += Math.min(180, Math.round(def.value * 0.25)) + (p.invisibleTurns ?? 0) * 14;
+    }
+    if ((p.sanctuaryTurns ?? 0) > 0) {
+      val += Math.min(130, Math.round(def.value * 0.2)) + (p.sanctuaryTurns ?? 0) * 10;
+    }
+    if (p.hastedReady) {
+      val += Math.min(220, Math.round(def.value * 0.35));
+    }
+    if (state.activeHastedUid === p.uid) {
+      val += 140;
+    }
+    if ((p.mirrorImages ?? 0) > 0) {
+      val += (p.mirrorImages ?? 0) * 48 + (p.mirrorTurns ?? 0) * 8;
+    }
+    if ((p.acidTurns ?? 0) > 0) {
+      val -= Math.min(180, Math.round(def.value * 0.3)) + (p.acidTurns ?? 0) * 28;
+    }
+
+    const centerDist = Math.abs(p.r - (BOARD_ROWS - 1) / 2) + Math.abs(p.c - (BOARD_COLS - 1) / 2);
+    val += Math.round((8 - centerDist) * (isFrontline(p.type) ? 4 : p.isLeader ? 0 : 7));
+
+    if (isFrontline(p.type) && !p.isSummon) {
+      if ((p.type === 'thief' || p.type === 'digger') && p.reversed) {
+        const returnProgress = p.side === 'enemy' ? BOARD_ROWS - 2 - p.r : p.r - 1;
+        val += 95 + Math.max(0, returnProgress) * 20;
+      } else if (p.type === 'digger' && (state.mines?.length ?? 0) > 0) {
+        let minDist = 99;
+        for (const m of state.mines ?? []) {
+          const d = Math.max(Math.abs(p.r - m.r), Math.abs(p.c - m.c));
+          if (d < minDist) minDist = d;
+        }
+        val += Math.max(0, 12 - minDist) * 18;
+      } else {
+        const progress = p.side === 'enemy' ? p.r - 1 : BOARD_ROWS - 2 - p.r;
+        val += Math.max(0, progress) * 14;
+        if (progress >= BOARD_ROWS - 4) val += 55;
+        if (progress >= BOARD_ROWS - 3) val += 140;
+      }
+    }
+
+    if (
+      p.type === 'queen' ||
+      p.type === 'amazon' ||
+      p.type === 'chancellor' ||
+      p.type === 'archbishop' ||
+      p.type === 'dragon_king' ||
+      p.type === 'dragon_horse' ||
+      p.type === 'nightrider' ||
+      p.type === 'mameluke' ||
+      p.type === 'rook' ||
+      p.type === 'cannon' ||
+      p.type === 'paladin'
+    ) {
+      if (p.side === 'enemy') enemyHeavyCount++;
+      else playerHeavyCount++;
+    }
+
+    if (p.side === 'enemy') score += val;
+    else score -= val;
+  }
+
+  for (const b of state.barricades ?? []) {
+    score += b.side === 'enemy' ? 14 : -14;
+  }
+  for (const w of state.webZones ?? []) {
+    score += w.side === 'enemy' ? 24 : -24;
+  }
+  for (const sz of state.slowZones ?? []) {
+    score += sz.side === 'enemy' ? 32 : -32;
+  }
+  for (const bp of state.banishedPieces ?? []) {
+    const bVal = Math.round(PIECE_DEFS[bp.piece.type].value * 0.38);
+    score += bp.piece.side === 'enemy' ? bVal : -bVal;
+  }
+
+  const enemyKing = findLeader(state.pieces, 'enemy');
+  const playerKing = findLeader(state.pieces, 'player');
+  if (enemyKing && playerHeavyCount > 0) {
+    score -= enemyKing.r * 16;
+    if (enemyKing.c >= 3 && enemyKing.c <= 6 && enemyKing.r === 0) score += 8;
+  }
+  if (playerKing && enemyHeavyCount > 0) {
+    score += (BOARD_ROWS - 1 - playerKing.r) * 16;
+  }
+
+  if (state.inCheck === 'player') score += 65;
+  if (state.inCheck === 'enemy') score -= 75;
+  score -= (state.battleGoldEarned ?? 0) * 4;
+
+  return score;
+}
+
+function scoreMoveForOrdering(state: BattleState, move: ChessMove): number {
+  let s = 0;
+  const mover = state.pieces.find((p) => p.uid === move.pieceUid);
+  if (move.capturedUid) {
+    const victim = state.pieces.find((p) => p.uid === move.capturedUid);
+    if (victim && mover) {
+      s += 10000 + PIECE_DEFS[victim.type].value * 10 - PIECE_DEFS[mover.type].value;
+      if (victim.retreatsLeft > 0 || (victim.wardsLeft ?? 0) > 0) s -= 4000;
+      if ((victim.hitsLeft ?? 1) > 1) s -= 3200;
+    }
+  }
+  if (move.destroyBarricadeId) s += 320;
+  if (move.promotion) s += 8500 + PIECE_DEFS[move.promotion].value;
+  if (mover) {
+    if ((mover.type === 'caravaneer' || mover.type === 'merchant') && move.to.r === promotionRow(mover.side)) {
+      s += 2500;
+    }
+    if (mover.type === 'thief') {
+      if (!mover.reversed && move.to.r === promotionRow(mover.side)) s += 2200;
+      if (mover.reversed && move.to.r === homeRow(mover.side)) s += 2500;
+    }
+    if (mover.type === 'digger') {
+      if (!mover.reversed && (state.mines ?? []).some((m) => m.r === move.to.r && m.c === move.to.c)) {
+        s += 2400;
+      }
+      if (mover.reversed && move.to.r === homeRow(mover.side)) s += 2500;
+    }
+  }
+  if (move.castleSide) s += 600;
+  const toCenter = 8 - (Math.abs(move.to.r - (BOARD_ROWS - 1) / 2) + Math.abs(move.to.c - (BOARD_COLS - 1) / 2));
+  s += toCenter * 12;
+  if (mover) {
+    const dirSign = (mover.type === 'thief' || mover.type === 'digger') && mover.reversed ? -1 : 1;
+    s += (mover.side === 'enemy' ? move.to.r - move.from.r : move.from.r - move.to.r) * 8 * dirSign;
+  }
+  return s;
+}
+
+function generateCompactLegalMoves(state: BattleState, side: 'player' | 'enemy'): ChessMove[] {
+  const raw = generateAllLegalMoves(state, side, false);
+  for (let i = 0; i < raw.length; i++) {
+    const m = raw[i];
+    const p = state.pieces.find((x) => x.uid === m.pieceUid);
+    if (p && needsPromotion(p, m.to.r)) {
+      raw[i] = { ...m, promotion: pickBestPromotion(p.type) };
+    }
+  }
+  return raw;
+}
+
+function generateCandidateActions(state: BattleState, side: 'player' | 'enemy', allowSpecials: boolean): AIAction[] {
+  const moves = generateCompactLegalMoves(state, side);
+  moves.sort((a, b) => scoreMoveForOrdering(state, b) - scoreMoveForOrdering(state, a));
+  const actions: AIAction[] = moves.map((move) => ({ kind: 'move', move }));
+
+  if (!allowSpecials || state.activeHastedUid) return actions;
+
+  // Ranged attacks (Archer, Crossbowman, Ranger, Arcane Archer)
+  for (const p of state.pieces) {
+    if (p.side !== side || p.rangedAttacksLeft <= 0 || (p.stunnedTurns ?? 0) > 0) continue;
+    const targets = getRangedTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const bestTarget = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        const shieldMod = occ?.type === 'shieldbearer' ? 0.55 : 1;
+        const val = occ
+          ? Math.round(PIECE_DEFS[occ.type].value * shieldMod) - occ.retreatsLeft * 120 - (occ.wardsLeft ?? 0) * 110
+          : 0;
+        return { sq, val };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (bestTarget && bestTarget.val >= 95) {
+      actions.unshift({ kind: 'ranged', shooterUid: p.uid, target: bestTarget.sq });
+    }
+  }
+
+  // Arcane Archer / Adventurer / Archmage Magic Arrow
+  for (const p of state.pieces) {
+    if (p.side !== side) continue;
+    const hasMagicArrow =
+      ((p.type === 'arcane_archer' || p.type === 'adventurer') && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.magic_arrow ?? 0) > 0);
+    if (!hasMagicArrow) continue;
+    const targets = getMagicArrowTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        const shieldMod = occ?.type === 'shieldbearer' ? 0.55 : 1;
+        const val = occ ? Math.round(PIECE_DEFS[occ.type].value * shieldMod) - (occ.wardsLeft ?? 0) * 110 : 0;
+        return { sq, val };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 115) {
+      actions.unshift({ kind: 'magic_arrow', archerUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Warlock Magic Bolts (native, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side) continue;
+    const hasBolts =
+      (p.type === 'warlock' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.magic_bolts ?? 0) > 0) ||
+      (p.bonusSpell === 'magic_bolts' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasBolts) continue;
+    const targets = getMagicBoltTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        return { sq, val: occ ? PIECE_DEFS[occ.type].value : 0 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 140) {
+      actions.unshift({ kind: 'bolts', warlockUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Mage Magic Storm (native, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side) continue;
+    const hasStorm =
+      (p.type === 'mage' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.magic_storm ?? 0) > 0) ||
+      (p.bonusSpell === 'magic_storm' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasStorm) continue;
+    const opts = getMagicStormOptions(state, p.uid);
+    if (opts.length === 0) continue;
+    opts.sort((a, b) => b.enemyCount - a.enemyCount);
+    if (opts[0].enemyCount >= 1) {
+      actions.unshift({ kind: 'storm', mageUid: p.uid, center: opts[0].center });
+    }
+  }
+
+  // Ward Mage Cast Ward (native, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasWard =
+      (p.type === 'ward_mage' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.cast_ward ?? 0) > 0) ||
+      (p.bonusSpell === 'cast_ward' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasWard) continue;
+    const targets = getWardTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const ally = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        const val = ally
+          ? PIECE_DEFS[ally.type].value - (ally.wardsLeft ?? 0) * 280
+          : -999;
+        return { sq, val };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 150) {
+      actions.push({ kind: 'ward', mageUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Telepath / Archmage Mind Control, Stun (4 turns), and Invisibility (4 turns)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.type !== 'telepath' && p.type !== 'archmage') || (p.stunnedTurns ?? 0) > 0) continue;
+
+    if ((p.mindControlChargesLeft ?? 0) > 0) {
+      const targets = getTelepathMindControlTargets(state, p.uid);
+      if (targets.length > 0) {
+        const best = targets
+          .map((sq) => {
+            const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+            return { sq, val: occ ? PIECE_DEFS[occ.type].value : 0 };
+          })
+          .sort((a, b) => b.val - a.val)[0];
+        if (best && best.val >= 180) {
+          actions.unshift({ kind: 'telepath_mind_control', telepathUid: p.uid, target: best.sq });
+        }
+      }
+    }
+
+    if ((p.stunChargesLeft ?? 0) > 0) {
+      const targets = getTelepathStunTargets(state, p.uid);
+      if (targets.length > 0) {
+        const best = targets
+          .map((sq) => {
+            const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+            const alreadyStunned = (occ?.stunnedTurns ?? 0) > 0;
+            return { sq, val: occ && !alreadyStunned ? PIECE_DEFS[occ.type].value : -999 };
+          })
+          .sort((a, b) => b.val - a.val)[0];
+        if (best && best.val >= 130) {
+          actions.unshift({ kind: 'telepath_stun', telepathUid: p.uid, target: best.sq });
+        }
+      }
+    }
+
+    if ((p.invisChargesLeft ?? 0) > 0) {
+      const targets = getTelepathInvisTargets(state, p.uid);
+      if (targets.length > 0) {
+        const best = targets
+          .map((sq) => {
+            const ally = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+            const alreadyInvis = (ally?.invisibleTurns ?? 0) > 0;
+            return { sq, val: ally && !alreadyInvis ? PIECE_DEFS[ally.type].value : -999 };
+          })
+          .sort((a, b) => b.val - a.val)[0];
+        if (best && best.val >= 160) {
+          actions.push({ kind: 'telepath_invis', telepathUid: p.uid, target: best.sq });
+        }
+      }
+    }
+  }
+
+  // Trapper Place Trap (native, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side) continue;
+    const hasTrap =
+      (p.type === 'trapper' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.place_trap ?? 0) > 0) ||
+      (p.bonusSpell === 'place_trap' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasTrap) continue;
+    const squares = getTrapSquares(state, p.uid);
+    if (squares.length === 0) continue;
+    const idealRow = side === 'enemy' ? Math.min(BOARD_ROWS - 3, p.r + 2) : Math.max(2, p.r - 2);
+    const bestSq = squares.reduce((best, sq) => {
+      const bDist = Math.abs(best.r - idealRow) + Math.abs(best.c - (BOARD_COLS - 1) / 2);
+      const sDist = Math.abs(sq.r - idealRow) + Math.abs(sq.c - (BOARD_COLS - 1) / 2);
+      return sDist < bDist ? sq : best;
+    }, squares[0]);
+    actions.push({ kind: 'trap', trapperUid: p.uid, target: bestSq });
+  }
+
+  // Builder Build Barricade (native, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side) continue;
+    const hasBarricade =
+      (p.type === 'builder' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.build_barricade ?? 0) > 0) ||
+      (p.bonusSpell === 'build_barricade' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasBarricade) continue;
+    const squares = getBarricadeSquares(state, p.uid);
+    if (squares.length === 0) continue;
+    const idealRow = side === 'enemy' ? p.r + 1 : p.r - 1;
+    const bestSq = squares.reduce((best, sq) => {
+      const bDist = Math.abs(best.r - idealRow) + Math.abs(best.c - (BOARD_COLS - 1) / 2);
+      const sDist = Math.abs(sq.r - idealRow) + Math.abs(sq.c - (BOARD_COLS - 1) / 2);
+      return sDist < bDist ? sq : best;
+    }, squares[0]);
+    actions.push({ kind: 'barricade', builderUid: p.uid, target: bestSq });
+  }
+
+  // Summons (Necromancer, Elementalist, Illusionist, Sculptor, Archmage, or bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const kind = PIECE_DEFS[p.type].specialKind;
+    let spawnType: PieceType | null = null;
+    let source: { kind: 'soul' | 'corpse'; id: string; label?: string } | undefined;
+
+    if (p.type === 'archmage') {
+      if ((p.archmageSpellsLeft?.summon_illusion ?? 0) > 0) {
+        spawnType = 'illusory_queen';
+      } else if ((p.ironSummonsLeft ?? 0) > 0) {
+        spawnType = 'iron_pawn';
+      } else if ((p.archmageSpellsLeft?.summon_elemental ?? 0) > 0) {
+        spawnType = 'elemental_pawn';
+      } else if ((p.stoneSummonsLeft ?? 0) > 0) {
+        spawnType = 'stone_pawn';
+      } else if ((p.archmageSpellsLeft?.raise_skeleton ?? 0) > 0) {
+        const sources = getNecromancerSkeletonSources(state, side);
+        if (sources.length > 0) {
+          spawnType = 'skeleton';
+          source = { kind: sources[0].kind, id: sources[0].id, label: sources[0].label };
+        }
+      }
+    } else if (kind === 'sculpt_pawn') {
+      if ((p.ironSummonsLeft ?? 0) > 0) spawnType = 'iron_pawn';
+      else if ((p.stoneSummonsLeft ?? 0) > 0) spawnType = 'stone_pawn';
+    } else if (p.specialChargesLeft > 0 && p.type !== 'adventurer') {
+      if (kind === 'raise_skeleton') {
+        const sources = getNecromancerSkeletonSources(state, side);
+        if (sources.length > 0) {
+          spawnType = 'skeleton';
+          source = { kind: sources[0].kind, id: sources[0].id, label: sources[0].label };
+        }
+      } else if (kind === 'summon_elemental') {
+        spawnType = 'elemental_pawn';
+      } else if (kind === 'summon_illusion') {
+        spawnType = 'illusory_queen';
+      }
+    } else if (p.bonusSpell && (p.bonusSpellChargesLeft ?? 0) > 0) {
+      if (p.bonusSpell === 'raise_skeleton') {
+        const sources = getNecromancerSkeletonSources(state, side);
+        if (sources.length > 0) {
+          spawnType = 'skeleton';
+          source = { kind: sources[0].kind, id: sources[0].id, label: sources[0].label };
+        }
+      } else if (p.bonusSpell === 'summon_elemental') {
+        spawnType = 'elemental_pawn';
+      } else if (p.bonusSpell === 'summon_illusion') {
+        spawnType = 'illusory_queen';
+      }
+    }
+
+    if (!spawnType) continue;
+    const squares = getSummonSquares(state, p.uid, spawnType);
+    if (squares.length > 0) {
+      const targetRow = side === 'enemy' ? BOARD_ROWS / 2 - 1 : BOARD_ROWS / 2;
+      const bestSq = squares.reduce((best, sq) => {
+        const bDist = Math.abs(best.r - targetRow) + Math.abs(best.c - (BOARD_COLS - 1) / 2);
+        const sDist = Math.abs(sq.r - targetRow) + Math.abs(sq.c - (BOARD_COLS - 1) / 2);
+        return sDist < bDist ? sq : best;
+      }, squares[0]);
+      actions.push({ kind: 'summon', casterUid: p.uid, spawnType, target: bestSq, source });
+    }
+  }
+
+  // Healer Revive
+  const captured = getRevivableCaptured(state, side);
+  if (captured.length > 0) {
+    const topFallen = captured[0];
+    if (PIECE_DEFS[topFallen.type].value >= 140 || captured.length >= 2) {
+      const healers = state.pieces.filter((p) => p.side === side && p.revivesLeft > 0);
+      for (const h of healers.slice(0, 2)) {
+        const squares = getReviveSquares(state, h.uid, topFallen.uid);
+        if (squares.length > 0) {
+          const bestSq = squares.reduce((best, sq) => {
+            const bDist = Math.abs(best.r - (side === 'enemy' ? 2 : BOARD_ROWS - 3)) + Math.abs(best.c - (BOARD_COLS - 1) / 2);
+            const sDist = Math.abs(sq.r - (side === 'enemy' ? 2 : BOARD_ROWS - 3)) + Math.abs(sq.c - (BOARD_COLS - 1) / 2);
+            return sDist < bDist ? sq : best;
+          }, squares[0]);
+          actions.unshift({ kind: 'revive', healerUid: h.uid, capturedUid: topFallen.uid, target: bestSq });
+          break;
+        }
+      }
+    }
+  }
+
+  // Sanctuary (Cleric, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasSanctuary =
+      (p.type === 'cleric' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.sanctuary ?? 0) > 0) ||
+      (p.bonusSpell === 'sanctuary' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasSanctuary) continue;
+    const targets = getSanctuaryTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const ally = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        const val = ally
+          ? PIECE_DEFS[ally.type].value - ((ally.sanctuaryTurns ?? 0) > 0 ? 500 : 0)
+          : -999;
+        return { sq, val };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 180) {
+      actions.push({ kind: 'sanctuary', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Command: Retreat (Paladin, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasCmd =
+      (p.type === 'paladin' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.command_retreat ?? 0) > 0) ||
+      (p.bonusSpell === 'command_retreat' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasCmd) continue;
+    const targets = getCommandRetreatTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        return { sq, val: occ ? PIECE_DEFS[occ.type].value : 0 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 160) {
+      actions.push({ kind: 'command_retreat', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Fireball (Pyromancer, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasFireball =
+      (p.type === 'pyromancer' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.fireball ?? 0) > 0) ||
+      (p.bonusSpell === 'fireball' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasFireball) continue;
+    const opts = getFireballOptions(state, p.uid);
+    if (opts.length === 0) continue;
+    opts.sort((a, b) => b.enemyCount * 2 + b.obstacleCount - (a.enemyCount * 2 + a.obstacleCount));
+    if (opts[0].enemyCount >= 1 || opts[0].obstacleCount >= 2) {
+      actions.unshift({ kind: 'fireball', casterUid: p.uid, center: opts[0].center });
+    }
+  }
+
+  // Thunderwave (Storm Mage, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasWave =
+      (p.type === 'storm_mage' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.thunderwave ?? 0) > 0) ||
+      (p.bonusSpell === 'thunderwave' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasWave) continue;
+    const targets = getThunderwaveTargets(state, p.uid);
+    if (targets.length >= 1) {
+      actions.unshift({ kind: 'thunderwave', casterUid: p.uid });
+    }
+  }
+
+  // Web (Druid, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasWeb =
+      (p.type === 'druid' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.web_spell ?? 0) > 0) ||
+      (p.bonusSpell === 'web_spell' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasWeb) continue;
+    const centers = getWebCastTargets(state, p.uid);
+    if (centers.length === 0) continue;
+    const enemy = side === 'enemy' ? 'player' : 'enemy';
+    const best = centers
+      .map((sq) => {
+        let enemiesInside = 0;
+        for (const t of state.pieces) {
+          if (t.side === enemy && !t.isLeader && Math.abs(t.r - sq.r) <= 1 && Math.abs(t.c - sq.c) <= 1) {
+            enemiesInside++;
+          }
+        }
+        const centerBonus = 8 - (Math.abs(sq.r - (BOARD_ROWS - 1) / 2) + Math.abs(sq.c - (BOARD_COLS - 1) / 2));
+        return { sq, score: enemiesInside * 100 + centerBonus };
+      })
+      .sort((a, b) => b.score - a.score)[0];
+    if (best) {
+      actions.push({ kind: 'web_spell', casterUid: p.uid, center: best.sq });
+    }
+  }
+
+  // Dispel Magic (Spellbreaker, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasDispel =
+      (p.type === 'spellbreaker' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.dispel_magic ?? 0) > 0) ||
+      (p.bonusSpell === 'dispel_magic' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasDispel) continue;
+    const targets = getDispelTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const enemy = side === 'enemy' ? 'player' : 'enemy';
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        let val = 0;
+        if (occ) {
+          if (occ.side === enemy && occ.isSummon) val += PIECE_DEFS[occ.type].value;
+          else if (occ.side === enemy) {
+            val += (occ.wardsLeft ?? 0) * 90 + ((occ.invisibleTurns ?? 0) > 0 ? 140 : 0) + ((occ.sanctuaryTurns ?? 0) > 0 ? 110 : 0);
+          } else if (occ.side === side && (occ.stunnedTurns ?? 0) > 0) {
+            val += Math.round(PIECE_DEFS[occ.type].value * 0.45);
+          }
+        }
+        if ((state.barricades ?? []).some((b) => b.r === sq.r && b.c === sq.c && b.side === enemy)) val += 80;
+        if ((state.webZones ?? []).some((w) => w.side === enemy && Math.abs(w.r - sq.r) <= 1 && Math.abs(w.c - sq.c) <= 1)) val += 95;
+        return { sq, val };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 75) {
+      actions.unshift({ kind: 'dispel_magic', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Misty Step & Transposition (Rift Mage, bonusSpell, or Archmage)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasMisty =
+      (p.type === 'rift_mage' && (p.mistyStepChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.misty_step ?? 0) > 0) ||
+      (p.bonusSpell === 'misty_step' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (hasMisty) {
+      const squares = getMistyStepSquares(state, p.uid);
+      if (squares.length > 0) {
+        const bestSq = squares
+          .map((sq) => ({
+            sq,
+            distScore: 8 - (Math.abs(sq.r - (BOARD_ROWS - 1) / 2) + Math.abs(sq.c - (BOARD_COLS - 1) / 2)),
+          }))
+          .sort((a, b) => b.distScore - a.distScore)[0].sq;
+        actions.push({ kind: 'misty_step', casterUid: p.uid, target: bestSq });
+      }
+    }
+
+    const hasTransp =
+      (p.type === 'rift_mage' && (p.transpositionChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.transposition ?? 0) > 0) ||
+      (p.bonusSpell === 'transposition' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (hasTransp) {
+      const firsts = getTranspositionFirstTargets(state, p.uid);
+      if (firsts.length > 0) {
+        const first = firsts[0];
+        const seconds = getTranspositionSecondTargets(state, p.uid, first);
+        if (seconds.length > 0) {
+          actions.push({ kind: 'transposition', casterUid: p.uid, first, second: seconds[0] });
+        }
+      }
+    }
+  }
+
+  // Haste (Chronomancer, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasHaste =
+      (p.type === 'chronomancer' && (p.hasteChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.haste ?? 0) > 0) ||
+      (p.bonusSpell === 'haste' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasHaste) continue;
+    const targets = getHasteTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const ally = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        return { sq, val: ally ? PIECE_DEFS[ally.type].value : 0 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 200) {
+      actions.push({ kind: 'haste', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Slow 3x3 (Chronomancer, Telepath, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasSlow =
+      ((p.type === 'chronomancer' || p.type === 'telepath') && (p.slowChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.slow ?? 0) > 0) ||
+      (p.bonusSpell === 'slow' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasSlow) continue;
+    const centers = getSlowCastTargets(state, p.uid);
+    if (centers.length === 0) continue;
+    const enemy = side === 'enemy' ? 'player' : 'enemy';
+    const best = centers
+      .map((sq) => {
+        let enemyScore = 0;
+        for (const t of state.pieces) {
+          if (t.side === enemy && Math.abs(t.r - sq.r) <= 1 && Math.abs(t.c - sq.c) <= 1) {
+            enemyScore += Math.min(240, Math.round(PIECE_DEFS[t.type].value * 0.4));
+          }
+        }
+        return { sq, enemyScore };
+      })
+      .sort((a, b) => b.enemyScore - a.enemyScore)[0];
+    if (best && best.enemyScore >= 80) {
+      actions.push({ kind: 'slow', casterUid: p.uid, center: best.sq });
+    }
+  }
+
+  // Chain Lightning (Storm Mage, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasChain =
+      (p.type === 'storm_mage' && (p.chainLightningChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.chain_lightning ?? 0) > 0) ||
+      (p.bonusSpell === 'chain_lightning' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasChain) continue;
+    const targets = getChainLightningTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const enemy = side === 'enemy' ? 'player' : 'enemy';
+    const best = targets
+      .map((sq) => {
+        const first = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        let chainScore = first ? PIECE_DEFS[first.type].value : 0;
+        for (const other of state.pieces) {
+          if (
+            other.side === enemy &&
+            !other.isLeader &&
+            (other.invisibleTurns ?? 0) === 0 &&
+            other.uid !== first?.uid &&
+            Math.max(Math.abs(other.r - sq.r), Math.abs(other.c - sq.c)) <= 2
+          ) {
+            chainScore += Math.round(PIECE_DEFS[other.type].value * 0.55);
+          }
+        }
+        return { sq, val: chainScore };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 140) {
+      actions.unshift({ kind: 'chain_lightning', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Acid Arrow (Alchemist, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasAcid =
+      (p.type === 'alchemist' && p.specialChargesLeft > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.acid_arrow ?? 0) > 0) ||
+      (p.bonusSpell === 'acid_arrow' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasAcid) continue;
+    const targets = getAcidArrowTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        const alreadyAcid = (occ?.acidTurns ?? 0) > 0 ? 120 : 0;
+        return { sq, val: occ ? PIECE_DEFS[occ.type].value - alreadyAcid : 0 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 140) {
+      actions.unshift({ kind: 'acid_arrow', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Wall of Stone (Geomancer, Sculptor, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasWall =
+      (p.type === 'geomancer' && p.specialChargesLeft > 0) ||
+      (p.type === 'sculptor' && (p.wallChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.wall_of_stone ?? 0) > 0) ||
+      (p.bonusSpell === 'wall_of_stone' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasWall) continue;
+    const hCenters = getWallOfStoneTargets(state, p.uid, 'h');
+    const vCenters = getWallOfStoneTargets(state, p.uid, 'v');
+    const idealRow = side === 'enemy' ? p.r + 1 : p.r - 1;
+    let bestWall: { sq: Coord; orientation: 'h' | 'v'; score: number } | null = null;
+    for (const [orientation, list] of [
+      ['h', hCenters],
+      ['v', vCenters],
+    ] as const) {
+      for (const sq of list) {
+        const dist = Math.abs(sq.r - idealRow) + Math.abs(sq.c - (BOARD_COLS - 1) / 2);
+        const s = (orientation === 'h' ? 8 : 0) - dist;
+        if (!bestWall || s > bestWall.score) {
+          bestWall = { sq, orientation, score: s };
+        }
+      }
+    }
+    if (bestWall) {
+      actions.push({
+        kind: 'wall_of_stone',
+        casterUid: p.uid,
+        center: bestWall.sq,
+        orientation: bestWall.orientation,
+      });
+    }
+  }
+
+  // Vampiric Touch (Blood Mage, Necromancer, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasVamp =
+      (p.type === 'blood_mage' && p.specialChargesLeft > 0) ||
+      (p.type === 'necromancer' && (p.vampiricChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.vampiric_touch ?? 0) > 0) ||
+      (p.bonusSpell === 'vampiric_touch' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasVamp) continue;
+    const targets = getVampiricTouchTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        return { sq, val: occ ? PIECE_DEFS[occ.type].value : 0 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 95) {
+      actions.unshift({ kind: 'vampiric_touch', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Mirror Image (Illusionist, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasMirror =
+      (p.type === 'illusionist' && (p.mirrorImageChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.mirror_image ?? 0) > 0) ||
+      (p.bonusSpell === 'mirror_image' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasMirror) continue;
+    const targets = getMirrorImageTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const ally = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        const already = (ally?.mirrorImages ?? 0) > 0 ? 400 : 0;
+        return { sq, val: ally ? PIECE_DEFS[ally.type].value - already : -999 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 180) {
+      actions.push({ kind: 'mirror_image', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  // Banishment (Inquisitor, Rift Mage, Archmage, bonusSpell)
+  for (const p of state.pieces) {
+    if (p.side !== side || (p.stunnedTurns ?? 0) > 0) continue;
+    const hasBanish =
+      (p.type === 'inquisitor' && p.specialChargesLeft > 0) ||
+      (p.type === 'rift_mage' && (p.banishmentChargesLeft ?? 0) > 0) ||
+      (p.type === 'archmage' && (p.archmageSpellsLeft?.banishment ?? 0) > 0) ||
+      (p.bonusSpell === 'banishment' && (p.bonusSpellChargesLeft ?? 0) > 0);
+    if (!hasBanish) continue;
+    const targets = getBanishmentTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const best = targets
+      .map((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        return { sq, val: occ ? PIECE_DEFS[occ.type].value : 0 };
+      })
+      .sort((a, b) => b.val - a.val)[0];
+    if (best && best.val >= 180) {
+      actions.unshift({ kind: 'banishment', casterUid: p.uid, target: best.sq });
+    }
+  }
+
+  return actions;
+}
+
+interface SearchContext {
+  deadline: number;
+  aborted: boolean;
+  nodes: number;
+}
+
+function alphabeta(
+  state: BattleState,
+  depth: number,
+  alpha: number,
+  beta: number,
+  maximizing: boolean,
+  ctx: SearchContext,
+  beamWidth: number
+): number {
+  ctx.nodes++;
+  if ((ctx.nodes & 31) === 0 && performance.now() > ctx.deadline) {
+    ctx.aborted = true;
+    return evaluateState(state);
+  }
+  if (depth === 0) return evaluateState(state);
+
+  const side = maximizing ? 'enemy' : 'player';
+  const moves = generateCompactLegalMoves(state, side);
+  if (moves.length === 0) {
+    if (state.inCheck === side) return maximizing ? -INF + (10 - depth) : INF - (10 - depth);
+    return 0;
+  }
+
+  moves.sort((a, b) => scoreMoveForOrdering(state, b) - scoreMoveForOrdering(state, a));
+  const limited = moves.length > beamWidth ? moves.slice(0, beamWidth) : moves;
+
+  if (maximizing) {
+    let best = -INF - 1;
+    for (const m of limited) {
+      const next = applyMove(state, m, false).state;
+      const val = alphabeta(next, depth - 1, alpha, beta, next.turn === 'enemy', ctx, Math.max(10, beamWidth - 6));
+      if (ctx.aborted) return best > -INF ? best : val;
+      if (val > best) best = val;
+      if (val > alpha) alpha = val;
+      if (beta <= alpha) break;
+    }
+    return best;
+  } else {
+    let best = INF + 1;
+    for (const m of limited) {
+      const next = applyMove(state, m, false).state;
+      const val = alphabeta(next, depth - 1, alpha, beta, next.turn === 'enemy', ctx, Math.max(10, beamWidth - 6));
+      if (ctx.aborted) return best < INF ? best : val;
+      if (val < best) best = val;
+      if (val < beta) beta = val;
+      if (beta <= alpha) break;
+    }
+    return best;
+  }
+}
+
+function previewAIActionScore(state: BattleState, action: AIAction): { next: BattleState; bonus: number } {
+  switch (action.kind) {
+    case 'move':
+      return { next: applyMove(state, action.move, false).state, bonus: 0 };
+    case 'revive':
+      return {
+        next: applyRevive(state, action.healerUid, action.capturedUid, action.target, false),
+        bonus: 20,
+      };
+    case 'ranged': {
+      // Deterministic EV to avoid d20 jitter during tree search
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      const shieldFactor = occ?.type === 'shieldbearer' ? 0.45 : 1;
+      const wardPenalty = (occ?.wardsLeft ?? 0) * 95;
+      const armorPenalty = (occ?.hitsLeft ?? 1) > 1 ? 85 : 0;
+      const expectedGain = occ
+        ? Math.round(PIECE_DEFS[occ.type].value * 0.7 * shieldFactor) - wardPenalty - armorPenalty - 25
+        : -100;
+      return { next: state, bonus: expectedGain };
+    }
+    case 'magic_arrow': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      const shieldFactor = occ?.type === 'shieldbearer' ? 0.45 : 0.95;
+      const wardPenalty = (occ?.wardsLeft ?? 0) * 110;
+      const armorPenalty = (occ?.hitsLeft ?? 1) > 1 ? 90 : 0;
+      const expectedGain = occ
+        ? Math.round(PIECE_DEFS[occ.type].value * shieldFactor) - wardPenalty - armorPenalty - 35
+        : -100;
+      return { next: state, bonus: expectedGain };
+    }
+    case 'summon':
+      return {
+        next: applySummon(state, action.casterUid, action.spawnType, action.target, action.source, false),
+        bonus: 28,
+      };
+    case 'trap':
+      return {
+        next: applyPlaceTrap(state, action.trapperUid, action.target, false),
+        bonus: 26,
+      };
+    case 'barricade':
+      return {
+        next: applyBuildBarricade(state, action.builderUid, action.target, false),
+        bonus: 22,
+      };
+    case 'ward':
+      return {
+        next: applyCastWard(state, action.mageUid, action.target, false),
+        bonus: 30,
+      };
+    case 'telepath_mind_control':
+      return {
+        next: applyTelepathMindControl(state, action.telepathUid, action.target, false),
+        bonus: 45,
+      };
+    case 'telepath_stun':
+      return {
+        next: applyTelepathStun(state, action.telepathUid, action.target, false),
+        bonus: 32,
+      };
+    case 'telepath_invis':
+      return {
+        next: applyTelepathInvis(state, action.telepathUid, action.target, false),
+        bonus: 26,
+      };
+    case 'storm': {
+      // Deterministic expectation bonus instead of random roll skewing search
+      const opts = getMagicStormOptions(state, action.mageUid);
+      const opt = opts.find((o) => o.center.r === action.center.r && o.center.c === action.center.c);
+      return {
+        next: state,
+        bonus: opt ? opt.enemyCount * 115 : -100,
+      };
+    }
+    case 'bolts': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      const expectedGain = occ ? Math.round(PIECE_DEFS[occ.type].value * 0.65) - 55 : -100;
+      return { next: state, bonus: expectedGain };
+    }
+    case 'sanctuary':
+      return {
+        next: applySanctuary(state, action.casterUid, action.target, false),
+        bonus: 28,
+      };
+    case 'command_retreat': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      return {
+        next: state,
+        bonus: occ ? Math.round(PIECE_DEFS[occ.type].value * 0.28) : -50,
+      };
+    }
+    case 'fireball': {
+      const opts = getFireballOptions(state, action.casterUid);
+      const opt = opts.find((o) => o.center.r === action.center.r && o.center.c === action.center.c);
+      return {
+        next: state,
+        bonus: opt ? opt.enemyCount * 110 + opt.obstacleCount * 24 : -100,
+      };
+    }
+    case 'thunderwave': {
+      const targets = getThunderwaveTargets(state, action.casterUid);
+      return {
+        next: state,
+        bonus: targets.length * 85,
+      };
+    }
+    case 'web_spell':
+      return {
+        next: applyWebSpell(state, action.casterUid, action.center, false),
+        bonus: 35,
+      };
+    case 'dispel_magic':
+      return {
+        next: applyDispelMagic(state, action.casterUid, action.target, false),
+        bonus: 42,
+      };
+    case 'misty_step':
+      return {
+        next: applyMistyStep(state, action.casterUid, action.target, false),
+        bonus: 18,
+      };
+    case 'transposition':
+      return {
+        next: applyTransposition(state, action.casterUid, action.first, action.second, false),
+        bonus: 16,
+      };
+    case 'haste':
+      return {
+        next: applyHaste(state, action.casterUid, action.target, false),
+        bonus: 28,
+      };
+    case 'slow':
+      return {
+        next: applySlowSpell(state, action.casterUid, action.center, false),
+        bonus: 30,
+      };
+    case 'wall_of_stone':
+      return {
+        next: applyWallOfStone(state, action.casterUid, action.center, action.orientation, false),
+        bonus: 26,
+      };
+    case 'mirror_image':
+      return {
+        next: applyMirrorImage(state, action.casterUid, action.target, false),
+        bonus: 24,
+      };
+    case 'chain_lightning': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      let nearby = 0;
+      for (const other of state.pieces) {
+        if (
+          other.side === 'player' &&
+          !other.isLeader &&
+          (other.invisibleTurns ?? 0) === 0 &&
+          other.uid !== occ?.uid &&
+          Math.max(Math.abs(other.r - action.target.r), Math.abs(other.c - action.target.c)) <= 2
+        ) {
+          nearby++;
+        }
+      }
+      const baseVal = occ ? Math.round(PIECE_DEFS[occ.type].value * 0.5) : 0;
+      return { next: state, bonus: baseVal + Math.min(2, nearby) * 95 - 35 };
+    }
+    case 'acid_arrow': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      const val = occ ? Math.round(PIECE_DEFS[occ.type].value * 0.6) - 35 : -100;
+      return { next: state, bonus: val };
+    }
+    case 'vampiric_touch': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      const val = occ ? Math.round(PIECE_DEFS[occ.type].value * 0.52) + 35 : -100;
+      return { next: state, bonus: val };
+    }
+    case 'banishment': {
+      const occ = state.pieces.find((p) => p.r === action.target.r && p.c === action.target.c);
+      const val = occ ? Math.round(PIECE_DEFS[occ.type].value * 0.36) - 20 : -100;
+      return { next: state, bonus: val };
+    }
+  }
+}
+
+export function chooseAIMove(state: BattleState): AIAction | null {
+  const diff = state.difficulty;
+  const actions = generateCandidateActions(state, 'enemy', diff >= 2);
+  if (actions.length === 0) return null;
+  if (actions.length === 1) return actions[0];
+
+  const config = {
+    1: { maxDepth: 1, budgetMs: 120, rootBeam: 36, innerBeam: 16, jitter: 125 },
+    2: { maxDepth: 2, budgetMs: 260, rootBeam: 28, innerBeam: 18, jitter: 45 },
+    3: { maxDepth: 2, budgetMs: 440, rootBeam: 34, innerBeam: 22, jitter: 18 },
+    4: { maxDepth: 3, budgetMs: 680, rootBeam: 28, innerBeam: 16, jitter: 0 },
+  }[diff];
+
+  const rootActions = actions.length > config.rootBeam ? actions.slice(0, config.rootBeam) : actions;
+  const deadline = performance.now() + config.budgetMs;
+  const baseEval = evaluateState(state);
+
+  let scoredBest: { action: AIAction; score: number }[] = [];
+
+  for (let depth = 1; depth <= config.maxDepth; depth++) {
+    const ctx: SearchContext = { deadline, aborted: false, nodes: 0 };
+    const currentScored: { action: AIAction; score: number }[] = [];
+    let alpha = -INF - 1;
+    const beta = INF + 1;
+
+    for (const action of rootActions) {
+      if (
+        action.kind === 'storm' ||
+        action.kind === 'bolts' ||
+        action.kind === 'ranged' ||
+        action.kind === 'magic_arrow' ||
+        action.kind === 'command_retreat' ||
+        action.kind === 'fireball' ||
+        action.kind === 'thunderwave' ||
+        action.kind === 'chain_lightning' ||
+        action.kind === 'acid_arrow' ||
+        action.kind === 'vampiric_touch' ||
+        action.kind === 'banishment'
+      ) {
+        const { bonus } = previewAIActionScore(state, action);
+        currentScored.push({ action, score: baseEval + bonus });
+        continue;
+      }
+
+      const { next, bonus } = previewAIActionScore(state, action);
+
+      let val: number;
+      if (depth === 1) {
+        val = evaluateState(next) + bonus;
+        if (
+          next.outcome === 'defeat_checkmate' ||
+          (next.turn === 'player' &&
+            next.inCheck === 'player' &&
+            generateAllLegalMoves(next, 'player', false).length === 0)
+        ) {
+          val = INF - 1;
+        }
+      } else {
+        val = alphabeta(next, depth - 1, alpha, beta, next.turn === 'enemy', ctx, config.innerBeam) + bonus;
+      }
+
+      if (ctx.aborted && depth > 1) break;
+      currentScored.push({ action, score: val });
+      if (val > alpha) alpha = val;
+    }
+
+    if (!ctx.aborted || depth === 1) {
+      currentScored.sort((a, b) => b.score - a.score);
+      scoredBest = currentScored;
+      for (let i = 0; i < currentScored.length; i++) rootActions[i] = currentScored[i].action;
+      if (scoredBest[0]?.score >= INF - 10) break;
+    }
+    if (performance.now() > deadline) break;
+  }
+
+  if (scoredBest.length === 0) return actions[0];
+  if (config.jitter > 0) {
+    const topScore = scoredBest[0].score;
+    const band = scoredBest.filter((x) => x.score >= topScore - config.jitter).slice(0, 4);
+    return band[Math.floor(Math.random() * band.length)].action;
+  }
+  return scoredBest[0].action;
+}
+
