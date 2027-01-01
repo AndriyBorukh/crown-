@@ -15,8 +15,10 @@ import {
 } from '../data/pieces';
 import type {
   BattleBanishedPiece,
+  BattleBanner,
   BattleBarricade,
   BattleFallenSoul,
+  BattleFortification,
   BattleLogEntry,
   BattleMine,
   BattleOutcome,
@@ -150,6 +152,355 @@ function buildBarricadeMap(barricades?: BattleBarricade[]): Map<string, BattleBa
     map.set(`${b.r},${b.c}`, b);
   }
   return map;
+}
+
+function buildFortMap(fortifications?: BattleFortification[]): Map<string, BattleFortification> {
+  const map = new Map<string, BattleFortification>();
+  if (!fortifications) return map;
+  for (const f of fortifications) {
+    map.set(`${f.r},${f.c}`, f);
+  }
+  return map;
+}
+
+function buildRiverSet(rivers?: Coord[]): Set<string> {
+  return new Set((rivers ?? []).map((sq) => `${sq.r},${sq.c}`));
+}
+
+function buildBridgeSet(bridges?: Coord[]): Set<string> {
+  return new Set((bridges ?? []).map((sq) => `${sq.r},${sq.c}`));
+}
+
+function buildHillSet(hills?: Coord[]): Set<string> {
+  return new Set((hills ?? []).map((sq) => `${sq.r},${sq.c}`));
+}
+
+function buildUnbridgedRiverSet(rivers?: Coord[], bridges?: Coord[]): Set<string> {
+  const set = new Set<string>();
+  if (!rivers || rivers.length === 0) return set;
+  const bridgeKeys = buildBridgeSet(bridges);
+  for (const sq of rivers) {
+    const k = `${sq.r},${sq.c}`;
+    if (!bridgeKeys.has(k)) set.add(k);
+  }
+  return set;
+}
+
+function isPieceOnHill(piece: { r: number; c: number }, hills?: Coord[]): boolean {
+  if (!hills || hills.length === 0) return false;
+  return hills.some((h) => h.r === piece.r && h.c === piece.c);
+}
+
+function getHillRangeBonus(piece: { r: number; c: number }, hills?: Coord[]): number {
+  return isPieceOnHill(piece, hills) ? 1 : 0;
+}
+
+export const SHIELD_WALL_TYPES = new Set<PieceType>([
+  'shieldbearer',
+  'soldier',
+  'halberdier',
+  'foot_guard',
+]);
+
+export function getAuraRadius(
+  piece: BattlePiece,
+  hills?: Coord[],
+  fortifications?: BattleFortification[]
+): number {
+  if (isPieceOnHill(piece, hills)) return 4;
+  if ((fortifications ?? []).some((f) => f.r === piece.r && f.c === piece.c && f.side === piece.side)) {
+    return 4;
+  }
+  return 2;
+}
+
+function getShieldWallSideKeys(pieces: BattlePiece[]): Set<string> {
+  const keys = new Set<string>();
+  for (const side of ['player', 'enemy'] as const) {
+    const byRow = new Map<number, number[]>();
+    for (const p of pieces) {
+      if (p.side !== side || (p.stunnedTurns ?? 0) > 0 || !SHIELD_WALL_TYPES.has(p.type)) continue;
+      const list = byRow.get(p.r) ?? [];
+      list.push(p.c);
+      byRow.set(p.r, list);
+    }
+    for (const [r, cols] of byRow.entries()) {
+      if (cols.length < 3) continue;
+      cols.sort((a, b) => a - b);
+      let runStart = 0;
+      for (let i = 1; i <= cols.length; i++) {
+        if (i < cols.length && cols[i] === cols[i - 1] + 1) continue;
+        if (i - runStart >= 3) {
+          for (let j = runStart; j < i; j++) {
+            keys.add(`${side}:${r},${cols[j]}`);
+          }
+        }
+        runStart = i;
+      }
+    }
+  }
+  return keys;
+}
+
+export function getShieldWallKeys(pieces: BattlePiece[]): Set<string> {
+  const sideKeys = getShieldWallSideKeys(pieces);
+  const out = new Set<string>();
+  for (const k of sideKeys) {
+    const colon = k.indexOf(':');
+    out.add(colon >= 0 ? k.slice(colon + 1) : k);
+  }
+  return out;
+}
+
+export function isSquareShieldWallProtected(
+  pieces: BattlePiece[],
+  side: Side,
+  r: number,
+  c: number
+): boolean {
+  const sideKeys = getShieldWallSideKeys(pieces);
+  if (sideKeys.has(`${side}:${r},${c}`)) return true;
+  const frontR = r + forwardDir(side);
+  return sideKeys.has(`${side}:${frontR},${c}`);
+}
+
+export function isInInquisitorAura(
+  pieces: BattlePiece[],
+  r: number,
+  c: number,
+  hills?: Coord[],
+  fortifications?: BattleFortification[]
+): boolean {
+  for (const p of pieces) {
+    if (p.type !== 'inquisitor' || (p.stunnedTurns ?? 0) > 0) continue;
+    const rad = getAuraRadius(p, hills, fortifications);
+    if (Math.max(Math.abs(p.r - r), Math.abs(p.c - c)) <= rad) return true;
+  }
+  return false;
+}
+
+export function hasHornAuraMode(
+  pieces: BattlePiece[],
+  piece: BattlePiece,
+  mode: 'attack' | 'defense',
+  hills?: Coord[],
+  fortifications?: BattleFortification[]
+): boolean {
+  for (const h of pieces) {
+    if (h.side !== piece.side || h.type !== 'hornblower' || (h.stunnedTurns ?? 0) > 0) continue;
+    const activeMode = h.hornMode ?? 'defense';
+    if (activeMode !== mode) continue;
+    const rad = getAuraRadius(h, hills, fortifications);
+    if (Math.max(Math.abs(h.r - piece.r), Math.abs(h.c - piece.c)) <= rad) return true;
+  }
+  return false;
+}
+
+export function getActiveHornModeForPiece(
+  pieces: BattlePiece[],
+  piece: BattlePiece,
+  hills?: Coord[],
+  fortifications?: BattleFortification[]
+): 'attack' | 'defense' | null {
+  if (hasHornAuraMode(pieces, piece, 'defense', hills, fortifications)) return 'defense';
+  if (hasHornAuraMode(pieces, piece, 'attack', hills, fortifications)) return 'attack';
+  return null;
+}
+
+export function getBannerD20Modifier(
+  state: Pick<BattleState, 'pieces' | 'hills' | 'fortifications' | 'droppedBanners'>,
+  piece: BattlePiece
+): number {
+  for (const b of state.pieces) {
+    if (b.side !== piece.side || (b.stunnedTurns ?? 0) > 0) continue;
+    if (b.type !== 'banner_bearer' && !b.hasBanner) continue;
+    const rad = getAuraRadius(b, state.hills, state.fortifications);
+    if (Math.max(Math.abs(b.r - piece.r), Math.abs(b.c - piece.c)) <= rad) return 2;
+  }
+  for (const db of state.droppedBanners ?? []) {
+    if (db.side !== piece.side) continue;
+    if (Math.max(Math.abs(db.r - piece.r), Math.abs(db.c - piece.c)) <= 2) return -2;
+  }
+  return 0;
+}
+
+export function hasActiveBannerKnockbackImmunity(
+  state: Pick<BattleState, 'pieces' | 'hills' | 'fortifications'>,
+  piece: BattlePiece
+): boolean {
+  for (const b of state.pieces) {
+    if (b.side !== piece.side || (b.stunnedTurns ?? 0) > 0) continue;
+    if (b.type !== 'banner_bearer' && !b.hasBanner) continue;
+    const rad = getAuraRadius(b, state.hills, state.fortifications);
+    if (Math.max(Math.abs(b.r - piece.r), Math.abs(b.c - piece.c)) <= rad) return true;
+  }
+  return false;
+}
+
+export function isMortarBraced(
+  state: Pick<BattleState, 'hills' | 'fortifications'>,
+  mortar: BattlePiece
+): boolean {
+  if (!mortar.mortarMovedLastTurn) return true;
+  if (isPieceOnHill(mortar, state.hills)) return true;
+  return (state.fortifications ?? []).some(
+    (f) => f.r === mortar.r && f.c === mortar.c && f.side === mortar.side
+  );
+}
+
+function clearUnmovedMortarBrace(
+  pieces: BattlePiece[],
+  actingSide: Side,
+  movedMortarUid?: string
+): BattlePiece[] {
+  let changed = false;
+  const next = pieces.map((p) => {
+    if (p.side === actingSide && p.type === 'mortar' && p.uid !== movedMortarUid && p.mortarMovedLastTurn) {
+      changed = true;
+      return { ...p, mortarMovedLastTurn: false };
+    }
+    return p;
+  });
+  return changed ? next : pieces;
+}
+
+function handleCaptureBannerDrop(
+  capturedPiece: BattlePiece,
+  pos: Coord,
+  banners: BattleBanner[] | undefined,
+  nextSeq: number
+): { banners: BattleBanner[]; dropped: boolean; nextSeq: number } {
+  const list = banners ?? [];
+  if ((capturedPiece.type === 'banner_bearer' || capturedPiece.hasBanner) && !capturedPiece.isSummon) {
+    return {
+      banners: [
+        ...list,
+        {
+          id: `banner-${capturedPiece.side}-${nextSeq}`,
+          r: pos.r,
+          c: pos.c,
+          side: capturedPiece.side,
+        },
+      ],
+      dropped: true,
+      nextSeq: nextSeq + 1,
+    };
+  }
+  return { banners: list, dropped: false, nextSeq };
+}
+
+function applyInquisitorAuraSuppress(
+  pieces: BattlePiece[],
+  hills?: Coord[],
+  fortifications?: BattleFortification[]
+): { pieces: BattlePiece[]; suppressedLabels: string[] } {
+  const suppressedLabels: string[] = [];
+  let changed = false;
+  const next = pieces.map((p) => {
+    const hasInvis = (p.invisibleTurns ?? 0) > 0;
+    const hasMirrors = (p.mirrorImages ?? 0) > 0 || (p.mirrorTurns ?? 0) > 0;
+    if (!hasInvis && !hasMirrors) return p;
+    if (!isInInquisitorAura(pieces, p.r, p.c, hills, fortifications)) return p;
+    changed = true;
+    const pName = p.side === 'player' ? `${PIECE_DEFS[p.type].name} ${p.name}` : PIECE_DEFS[p.type].name;
+    suppressedLabels.push(pName);
+    return {
+      ...p,
+      invisibleTurns: undefined,
+      mirrorImages: undefined,
+      mirrorTurns: undefined,
+    };
+  });
+  return { pieces: changed ? next : pieces, suppressedLabels };
+}
+
+function hashTerrainSeed(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function generateBattleTerrain(
+  district: DistrictDefinition,
+  province: ProvinceDefinition
+): { rivers: Coord[]; bridges: Coord[]; hills: Coord[] } {
+  const seed = hashTerrainSeed(`${province.id}:${district.id}:${district.name}`);
+  const combinedLabel = `${district.name} ${province.name} ${district.id}`;
+  const riverKeyword = /річ|брід|заплав|канал|озер|переправ|порт|мост|береж|гаван|залив|лиман|потік/i.test(
+    combinedLabel
+  );
+  const hillKeyword = /гір|пагорб|скел|висот|хреб|вал|укріп|перевал|твердин|цитадел|башт|верх/i.test(
+    combinedLabel
+  );
+
+  const hasRiver = riverKeyword || seed % 10 < 3;
+  const hasHills = hillKeyword || ((seed >>> 4) % 10) < 4;
+
+  const rivers: Coord[] = [];
+  const bridges: Coord[] = [];
+  const occupiedTerrain = new Set<string>();
+
+  if (hasRiver) {
+    const mid1 = Math.floor(BOARD_ROWS / 2) - 1; // 7
+    const mid2 = Math.floor(BOARD_ROWS / 2); // 8
+    const variant = (seed >>> 2) % 3;
+    for (let c = 0; c < BOARD_COLS; c++) {
+      let r = mid1;
+      if (variant === 0) {
+        r = c >= 3 && c <= 6 ? mid2 : mid1;
+      } else if (variant === 1) {
+        r = c < 5 ? mid1 : mid2;
+      } else {
+        r = c % 4 === 1 || c % 4 === 2 ? mid2 : mid1;
+      }
+      rivers.push({ r, c });
+      occupiedTerrain.add(`${r},${c}`);
+    }
+    const bridgeCols = (seed >>> 6) % 2 === 0 ? [2, 7] : [3, 6];
+    for (const bc of bridgeCols) {
+      const riverSq = rivers.find((sq) => sq.c === bc);
+      if (riverSq) bridges.push({ r: riverSq.r, c: riverSq.c });
+    }
+  }
+
+  const hills: Coord[] = [];
+  if (hasHills) {
+    const hillCandidates: Coord[] =
+      (seed >>> 8) % 2 === 0
+        ? [
+            { r: 5, c: 1 },
+            { r: 5, c: 8 },
+            { r: 6, c: 2 },
+            { r: 6, c: 7 },
+            { r: 9, c: 2 },
+            { r: 9, c: 7 },
+            { r: 10, c: 1 },
+            { r: 10, c: 8 },
+          ]
+        : [
+            { r: 6, c: 1 },
+            { r: 6, c: 8 },
+            { r: 7, c: 0 },
+            { r: 7, c: 9 },
+            { r: 8, c: 0 },
+            { r: 8, c: 9 },
+            { r: 9, c: 1 },
+            { r: 9, c: 8 },
+          ];
+    const targetCount = hillKeyword ? 6 : 4;
+    for (const sq of hillCandidates) {
+      if (hills.length >= targetCount) break;
+      const k = `${sq.r},${sq.c}`;
+      if (occupiedTerrain.has(k)) continue;
+      hills.push(sq);
+      occupiedTerrain.add(k);
+    }
+  }
+
+  return { rivers, bridges, hills };
 }
 
 function buildWebMap(webZones?: BattleWebZone[]): Map<string, BattleWebZone> {
@@ -373,6 +724,7 @@ function deployArmy(rawUnits: RawDeployUnit[], side: Side): BattlePiece[] {
       specialChargesLeft: advStats ? advStats.magicArrows : (def.maxSpecialCharges ?? 0),
       hitsLeft: advStats ? advStats.hits : def.maxHits,
       wardsLeft: 0,
+      invisibleTurns: u.type === 'shadow_assassin' ? 2 : undefined,
       stoneSummonsLeft: u.type === 'sculptor' || u.type === 'archmage' ? 3 : undefined,
       ironSummonsLeft: u.type === 'sculptor' || u.type === 'archmage' ? 3 : undefined,
       mindControlChargesLeft: u.type === 'telepath' ? 1 : u.type === 'archmage' ? 3 : undefined,
@@ -391,6 +743,8 @@ function deployArmy(rawUnits: RawDeployUnit[], side: Side): BattlePiece[] {
       bonusSpell:
         u.type === 'adventurer' && u.level >= 8 ? u.adventurerBonusSpell : undefined,
       bonusSpellChargesLeft: advStats ? advStats.bonusSpellCharges : undefined,
+      hornMode: u.type === 'hornblower' ? 'defense' : undefined,
+      mortarMovedLastTurn: u.type === 'mortar' ? false : undefined,
     });
     used.add(key(r, c));
   };
@@ -504,6 +858,10 @@ export function createBattleState(
 
   const pieces = [...deployArmy(playerRaw, 'player'), ...deployArmy(enemyRaw, 'enemy')];
 
+  const { rivers, bridges, hills } = generateBattleTerrain(district, province);
+  const unbridgedRiverSet = buildUnbridgedRiverSet(rivers, bridges);
+  const hillSet = buildHillSet(hills);
+
   const diggerCount = pieces.filter((p) => p.type === 'digger').length;
   const mines: BattleMine[] = [];
   if (diggerCount > 0) {
@@ -514,6 +872,7 @@ export function createBattleState(
       [mid1, mid2],
       [mid1 - 1, mid2 + 1],
       [mid1 - 2, mid2 + 2],
+      [mid1 - 3, mid2 + 3],
     ];
     const candidates: Coord[] = [];
     for (const tier of rowTiers) {
@@ -521,7 +880,8 @@ export function createBattleState(
       for (const rr of tier) {
         if (!inBounds(rr, 0)) continue;
         for (let cc = 0; cc < BOARD_COLS; cc++) {
-          if (!occupiedKeys.has(`${rr},${cc}`)) {
+          const k = `${rr},${cc}`;
+          if (!occupiedKeys.has(k) && !unbridgedRiverSet.has(k) && !hillSet.has(k)) {
             tierCoords.push({ r: rr, c: cc });
           }
         }
@@ -550,6 +910,22 @@ export function createBattleState(
     },
   ];
   let nextLogId = 2;
+  if (rivers.length > 0 || hills.length > 0) {
+    const terrainNotes: string[] = [];
+    if (rivers.length > 0) {
+      terrainNotes.push(`річка з ${bridges.length} мостами (зупиняє ковзання без мосту)`);
+    }
+    if (hills.length > 0) {
+      terrainNotes.push(`${hills.length} пагорбів (+1 дальн. і укриття +2 від стріл)`);
+    }
+    initialLog.unshift({
+      id: nextLogId++,
+      turn: 1,
+      side: 'system',
+      text: `Рельєф поля бою: ${terrainNotes.join(', ')}.`,
+      tone: 'special',
+    });
+  }
   if (mines.length > 0) {
     initialLog.unshift({
       id: nextLogId++,
@@ -586,6 +962,11 @@ export function createBattleState(
     lastMove: null,
     traps: [],
     barricades: [],
+    fortifications: [],
+    droppedBanners: [],
+    rivers,
+    bridges,
+    hills,
     webZones: [],
     slowZones: [],
     banishedPieces: [],
@@ -644,12 +1025,17 @@ export function isSquareAttacked(
   bySide: Side,
   barricades: BattleBarricade[] = [],
   webZones: BattleWebZone[] = [],
-  slowZones: BattleSlowZone[] = []
+  slowZones: BattleSlowZone[] = [],
+  rivers: Coord[] = [],
+  bridges: Coord[] = [],
+  fortifications: BattleFortification[] = []
 ): boolean {
   const byLeader = findLeader(pieces, bySide);
   const dir = forwardDir(bySide);
   const barricadeMap = buildBarricadeMap(barricades);
   const webMap = buildWebMap(webZones);
+  const unbridgedRivers = buildUnbridgedRiverSet(rivers, bridges);
+  const fortMap = buildFortMap(fortifications);
 
   for (const p of pieces) {
     if (p.side !== bySide || (p.stunnedTurns ?? 0) > 0) continue;
@@ -719,7 +1105,12 @@ export function isSquareAttacked(
           let cr = p.r + dir;
           let blocked = false;
           while (cr !== tr) {
-            if (grid[cr][p.c] !== null || barricadeMap.has(`${cr},${p.c}`) || webMap.has(`${cr},${p.c}`)) {
+            if (
+              grid[cr][p.c] !== null ||
+              barricadeMap.has(`${cr},${p.c}`) ||
+              webMap.has(`${cr},${p.c}`) ||
+              unbridgedRivers.has(`${cr},${p.c}`)
+            ) {
               blocked = true;
               break;
             }
@@ -772,7 +1163,12 @@ export function isSquareAttacked(
             const nc = p.c + kc * k;
             if (!inBounds(nr, nc)) break;
             if (nr === tr && nc === tc) return true;
-            if (grid[nr][nc] !== null || barricadeMap.has(`${nr},${nc}`) || webMap.has(`${nr},${nc}`)) break;
+            if (
+              grid[nr][nc] !== null ||
+              barricadeMap.has(`${nr},${nc}`) ||
+              webMap.has(`${nr},${nc}`) ||
+              unbridgedRivers.has(`${nr},${nc}`)
+            ) break;
             k++;
           }
         }
@@ -785,7 +1181,12 @@ export function isSquareAttacked(
             const mr = p.r + kr;
             const mc = p.c + kc;
             if (!inBounds(mr, mc)) continue;
-            if (grid[mr][mc] !== null || barricadeMap.has(`${mr},${mc}`) || webMap.has(`${mr},${mc}`)) continue;
+            if (
+              grid[mr][mc] !== null ||
+              barricadeMap.has(`${mr},${mc}`) ||
+              webMap.has(`${mr},${mc}`) ||
+              unbridgedRivers.has(`${mr},${mc}`)
+            ) continue;
             const rdr = Math.abs(tr - mr);
             const rdc = Math.abs(tc - mc);
             if ((rdr === 2 && rdc === 1) || (rdr === 1 && rdc === 2)) return true;
@@ -868,8 +1269,97 @@ export function isSquareAttacked(
       case 'marshal':
       case 'merchant':
       case 'digger':
+      case 'engineer':
+      case 'banner_bearer':
+      case 'hornblower':
         if (Math.max(adr, adc) === 1) return true;
         break;
+      case 'mortar':
+        // Cannot capture directly in melee
+        break;
+      case 'shadow_assassin':
+        if ((adr === 2 && adc === 1) || (adr === 1 && adc === 2) || (adr === 1 && adc === 1)) {
+          return true;
+        }
+        break;
+      case 'executioner':
+        if ((dr === 0 || dc === 0 || adr === adc) && Math.max(adr, adc) >= 1 && Math.max(adr, adc) <= (isSlowed ? 2 : 2)) {
+          const sr = Math.sign(dr);
+          const sc = Math.sign(dc);
+          let blocked = false;
+          let cr = p.r + sr;
+          let cc = p.c + sc;
+          while (cr !== tr || cc !== tc) {
+            if (
+              grid[cr][cc] !== null ||
+              barricadeMap.has(`${cr},${cc}`) ||
+              webMap.has(`${cr},${cc}`) ||
+              unbridgedRivers.has(`${cr},${cc}`)
+            ) {
+              blocked = true;
+              break;
+            }
+            cr += sr;
+            cc += sc;
+          }
+          if (!blocked) return true;
+        }
+        break;
+      case 'chariot':
+      case 'siege_golem':
+      case 'battering_ram': {
+        if (p.type !== 'battering_ram' && adr === 1 && adc === 1) return true;
+        const maxOrtho = p.type === 'chariot' ? (isSlowed ? 2 : 4) : p.type === 'battering_ram' ? (isSlowed ? 2 : 3) : 2;
+        if ((dr === 0 || dc === 0) && Math.max(adr, adc) >= 1 && Math.max(adr, adc) <= maxOrtho) {
+          const sr = Math.sign(dr);
+          const sc = Math.sign(dc);
+          let cr = p.r + sr;
+          let cc = p.c + sc;
+          let blocked = false;
+          while (cr !== tr || cc !== tc) {
+            if (
+              grid[cr][cc] !== null ||
+              barricadeMap.has(`${cr},${cc}`) ||
+              webMap.has(`${cr},${cc}`) ||
+              unbridgedRivers.has(`${cr},${cc}`)
+            ) {
+              blocked = true;
+              break;
+            }
+            cr += sr;
+            cc += sc;
+          }
+          if (!blocked) return true;
+        }
+        break;
+      }
+      case 'griffon': {
+        if (adr === 1 && adc === 1) return true;
+        const maxOut = isSlowed ? 2 : 5;
+        for (const [kdr, kdc] of DIAG_DIRS) {
+          const mr = p.r + kdr;
+          const mc = p.c + kdc;
+          if (!inBounds(mr, mc)) continue;
+          if (grid[mr][mc] !== null || barricadeMap.has(`${mr},${mc}`) || webMap.has(`${mr},${mc}`)) {
+            continue;
+          }
+          for (const [or, oc] of [
+            [kdr, 0],
+            [0, kdc],
+          ] as const) {
+            for (let step = 1; step <= maxOut; step++) {
+              const nr = mr + or * step;
+              const nc = mc + oc * step;
+              if (!inBounds(nr, nc)) break;
+              if (nr === tr && nc === tc) return true;
+              if (grid[nr][nc] !== null || barricadeMap.has(`${nr},${nc}`) || webMap.has(`${nr},${nc}`)) {
+                break;
+              }
+            }
+          }
+        }
+        break;
+      }
       case 'illusory_queen':
         // Cannot capture and cannot give check
         break;
@@ -883,11 +1373,19 @@ export function isSquareAttacked(
           let screenCount = 0;
           let blocked = false;
           while (cr !== tr || cc !== tc) {
-            if (barricadeMap.has(`${cr},${cc}`) || webMap.has(`${cr},${cc}`)) {
+            if (
+              barricadeMap.has(`${cr},${cc}`) ||
+              webMap.has(`${cr},${cc}`) ||
+              unbridgedRivers.has(`${cr},${cc}`)
+            ) {
               blocked = true;
               break;
             }
             if (grid[cr][cc] !== null) {
+              if (fortMap.has(`${cr},${cc}`)) {
+                blocked = true;
+                break;
+              }
               screenCount++;
               if (screenCount > 1) {
                 blocked = true;
@@ -935,7 +1433,12 @@ export function isSquareAttacked(
         let cc = p.c + sc;
         let blocked = false;
         while (cr !== tr || cc !== tc) {
-          if (grid[cr][cc] !== null || barricadeMap.has(`${cr},${cc}`) || webMap.has(`${cr},${cc}`)) {
+          if (
+            grid[cr][cc] !== null ||
+            barricadeMap.has(`${cr},${cc}`) ||
+            webMap.has(`${cr},${cc}`) ||
+            unbridgedRivers.has(`${cr},${cc}`)
+          ) {
             blocked = true;
             break;
           }
@@ -956,11 +1459,26 @@ function isKingInCheck(
   side: Side,
   barricades: BattleBarricade[] = [],
   webZones: BattleWebZone[] = [],
-  slowZones: BattleSlowZone[] = []
+  slowZones: BattleSlowZone[] = [],
+  rivers: Coord[] = [],
+  bridges: Coord[] = [],
+  fortifications: BattleFortification[] = []
 ): boolean {
   const leader = findLeader(pieces, side);
   if (!leader || (leader.invisibleTurns ?? 0) > 0) return false;
-  return isSquareAttacked(grid, pieces, leader.r, leader.c, oppositeSide(side), barricades, webZones, slowZones);
+  return isSquareAttacked(
+    grid,
+    pieces,
+    leader.r,
+    leader.c,
+    oppositeSide(side),
+    barricades,
+    webZones,
+    slowZones,
+    rivers,
+    bridges,
+    fortifications
+  );
 }
 
 function pushSlideMoves(
@@ -971,15 +1489,17 @@ function pushSlideMoves(
   dirs: readonly [number, number][],
   maxDist: number,
   allowCapture = true,
-  webMap?: Map<string, BattleWebZone>
+  webMap?: Map<string, BattleWebZone>,
+  unbridgedRivers?: Set<string>
 ): void {
   for (const [dr, dc] of dirs) {
     for (let step = 1; step <= maxDist; step++) {
       const nr = p.r + dr * step;
       const nc = p.c + dc * step;
       if (!inBounds(nr, nc)) break;
+      const key = `${nr},${nc}`;
       const occ = grid[nr][nc];
-      const bar = barricadeMap.get(`${nr},${nc}`);
+      const bar = barricadeMap.get(key);
       if (occ) {
         if (allowCapture && occ.side !== p.side && (occ.invisibleTurns ?? 0) === 0) {
           moves.push({
@@ -1003,7 +1523,7 @@ function pushSlideMoves(
         break;
       }
       moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid });
-      if (webMap && webMap.has(`${nr},${nc}`)) break;
+      if ((webMap && webMap.has(key)) || (unbridgedRivers && unbridgedRivers.has(key))) break;
     }
   }
 }
@@ -1018,6 +1538,8 @@ export function generatePseudoLegalMovesForPiece(
   const enemy = oppositeSide(p.side);
   const barricadeMap = buildBarricadeMap(state.barricades);
   const webMap = buildWebMap(state.webZones);
+  const unbridgedRivers = buildUnbridgedRiverSet(state.rivers, state.bridges);
+  const fortMap = buildFortMap(state.fortifications);
   const isSlowed = isSlowedByZone(p, state.slowZones);
   const slideCap = isSlowed ? 2 : Math.max(BOARD_ROWS, BOARD_COLS);
   const canCap = PIECE_DEFS[p.type].canCapture !== false;
@@ -1050,10 +1572,7 @@ export function generatePseudoLegalMovesForPiece(
     if (inBounds(backR, p.c) && grid[backR][p.c] === null && !barricadeMap.has(`${backR},${p.c}`)) {
       moves.push({ from: { r: p.r, c: p.c }, to: { r: backR, c: p.c }, pieceUid: p.uid });
     }
-    return moves;
-  }
-
-  if (
+  } else if (
     isFrontline(p.type) &&
     p.type !== 'merchant' &&
     p.type !== 'digger' &&
@@ -1074,6 +1593,7 @@ export function generatePseudoLegalMovesForPiece(
       const nr = p.r + dir * s;
       if (!inBounds(nr, p.c) || grid[nr][p.c] !== null || barricadeMap.has(`${nr},${p.c}`)) break;
       moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: p.c }, pieceUid: p.uid });
+      if (unbridgedRivers.has(`${nr},${p.c}`)) break;
     }
 
     if (canCap && DIAGONAL_CAPTURING_FRONTLINE.has(p.type)) {
@@ -1150,13 +1670,10 @@ export function generatePseudoLegalMovesForPiece(
         }
       }
     }
-
-    return moves;
-  }
-
-  switch (p.type) {
+  } else {
+    switch (p.type) {
     case 'lance':
-      pushSlideMoves(moves, grid, barricadeMap, p, [[forwardDir(p.side), 0]], slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, [[forwardDir(p.side), 0]], slideCap, true, webMap, unbridgedRivers);
       break;
     case 'shogi_knight': {
       const dir = forwardDir(p.side);
@@ -1234,7 +1751,7 @@ export function generatePseudoLegalMovesForPiece(
           const nc = p.c + dc * step;
           if (!inBounds(nr, nc) || grid[nr][nc] !== null || barricadeMap.has(`${nr},${nc}`)) break;
           moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid });
-          if (webMap.has(`${nr},${nc}`)) break;
+          if (webMap.has(`${nr},${nc}`) || unbridgedRivers.has(`${nr},${nc}`)) break;
         }
       }
       if (canCap) {
@@ -1320,8 +1837,9 @@ export function generatePseudoLegalMovesForPiece(
           const nr = p.r + kr * step;
           const nc = p.c + kc * step;
           if (!inBounds(nr, nc)) break;
+          const key = `${nr},${nc}`;
           const occ = grid[nr][nc];
-          const bar = barricadeMap.get(`${nr},${nc}`);
+          const bar = barricadeMap.get(key);
           if (bar) {
             if (bar.side === enemy) {
               moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, destroyBarricadeId: bar.id });
@@ -1335,7 +1853,7 @@ export function generatePseudoLegalMovesForPiece(
             break;
           }
           moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid });
-          if (webMap.has(`${nr},${nc}`)) break;
+          if (webMap.has(key) || unbridgedRivers.has(key)) break;
         }
       }
       break;
@@ -1365,7 +1883,8 @@ export function generatePseudoLegalMovesForPiece(
         const mc = p.c + kc;
         if (!inBounds(mr, mc)) continue;
         tryAdd(mr, mc);
-        if (!isSlowed && grid[mr][mc] === null && !barricadeMap.has(`${mr},${mc}`) && !webMap.has(`${mr},${mc}`)) {
+        const mk = `${mr},${mc}`;
+        if (!isSlowed && grid[mr][mc] === null && !barricadeMap.has(mk) && !webMap.has(mk) && !unbridgedRivers.has(mk)) {
           for (const [kr2, kc2] of KNIGHT_DIRS) {
             tryAdd(mr + kr2, mc + kc2);
           }
@@ -1543,13 +2062,105 @@ export function generatePseudoLegalMovesForPiece(
     case 'inquisitor':
     case 'merchant':
     case 'digger':
+    case 'engineer':
+    case 'banner_bearer':
+    case 'hornblower':
       pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, 1);
+      break;
+    case 'mortar':
+      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, 1, false);
+      break;
+    case 'battering_ram':
+      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, Math.min(3, slideCap), true, webMap, unbridgedRivers);
+      break;
+    case 'chariot':
+      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, Math.min(4, slideCap), true, webMap, unbridgedRivers);
+      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, 1);
+      break;
+    case 'griffon': {
+      const maxOut = isSlowed ? 2 : 5;
+      for (const [dr, dc] of DIAG_DIRS) {
+        const mr = p.r + dr;
+        const mc = p.c + dc;
+        if (!inBounds(mr, mc)) continue;
+        const mKey = `${mr},${mc}`;
+        const mOcc = grid[mr][mc];
+        const mBar = barricadeMap.get(mKey);
+        if (mBar) {
+          if (mBar.side === enemy) {
+            moves.push({ from: { r: p.r, c: p.c }, to: { r: mr, c: mc }, pieceUid: p.uid, destroyBarricadeId: mBar.id });
+          }
+          continue;
+        }
+        if (mOcc) {
+          if (mOcc.side === enemy && (mOcc.invisibleTurns ?? 0) === 0) {
+            moves.push({ from: { r: p.r, c: p.c }, to: { r: mr, c: mc }, pieceUid: p.uid, capturedUid: mOcc.uid });
+          }
+          continue;
+        }
+        moves.push({ from: { r: p.r, c: p.c }, to: { r: mr, c: mc }, pieceUid: p.uid });
+        if (webMap.has(mKey)) continue;
+        for (const [or, oc] of [
+          [dr, 0],
+          [0, dc],
+        ] as const) {
+          for (let step = 1; step <= maxOut; step++) {
+            const nr = mr + or * step;
+            const nc = mc + oc * step;
+            if (!inBounds(nr, nc)) break;
+            const nKey = `${nr},${nc}`;
+            const occ = grid[nr][nc];
+            const bar = barricadeMap.get(nKey);
+            if (bar) {
+              if (bar.side === enemy) {
+                moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, destroyBarricadeId: bar.id });
+              }
+              break;
+            }
+            if (occ) {
+              if (occ.side === enemy && (occ.invisibleTurns ?? 0) === 0) {
+                moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, capturedUid: occ.uid });
+              }
+              break;
+            }
+            moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid });
+            if (webMap.has(nKey)) break;
+          }
+        }
+      }
+      break;
+    }
+    case 'siege_golem':
+      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, Math.min(2, slideCap), true, webMap, unbridgedRivers);
+      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, 1);
+      break;
+    case 'executioner':
+      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, Math.min(2, slideCap), true, webMap, unbridgedRivers);
+      break;
+    case 'shadow_assassin':
+      for (const [dr, dc] of KNIGHT_DIRS) {
+        const nr = p.r + dr;
+        const nc = p.c + dc;
+        if (!inBounds(nr, nc)) continue;
+        const occ = grid[nr][nc];
+        const bar = barricadeMap.get(`${nr},${nc}`);
+        if (bar) {
+          if (bar.side === enemy) {
+            moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, destroyBarricadeId: bar.id });
+          }
+          continue;
+        }
+        if (!occ || occ.side === enemy) {
+          moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, capturedUid: occ?.uid });
+        }
+      }
+      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, 1);
       break;
     case 'king': {
       pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, 1);
       const backRow = p.side === 'player' ? BOARD_ROWS - 1 : 0;
       if (p.isLeader && !p.hasMoved && p.r === backRow && p.c === 4) {
-        if (!isSquareAttacked(grid, state.pieces, backRow, 4, enemy, state.barricades, state.webZones, state.slowZones)) {
+        if (!isSquareAttacked(grid, state.pieces, backRow, 4, enemy, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
           const kRook = grid[backRow][BOARD_COLS - 1];
           if (
             kRook && kRook.side === p.side && kRook.type === 'rook' && !kRook.hasMoved &&
@@ -1557,9 +2168,9 @@ export function generatePseudoLegalMovesForPiece(
             grid[backRow][6] === null && !barricadeMap.has(`${backRow},6`) &&
             grid[backRow][7] === null && !barricadeMap.has(`${backRow},7`) &&
             grid[backRow][8] === null && !barricadeMap.has(`${backRow},8`) &&
-            !isSquareAttacked(grid, state.pieces, backRow, 5, enemy, state.barricades, state.webZones, state.slowZones) &&
-            !isSquareAttacked(grid, state.pieces, backRow, 6, enemy, state.barricades, state.webZones, state.slowZones) &&
-            !isSquareAttacked(grid, state.pieces, backRow, 7, enemy, state.barricades, state.webZones, state.slowZones)
+            !isSquareAttacked(grid, state.pieces, backRow, 5, enemy, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications) &&
+            !isSquareAttacked(grid, state.pieces, backRow, 6, enemy, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications) &&
+            !isSquareAttacked(grid, state.pieces, backRow, 7, enemy, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)
           ) {
             moves.push({ from: { r: backRow, c: 4 }, to: { r: backRow, c: 7 }, pieceUid: p.uid, castleSide: 'kingside' });
           }
@@ -1569,8 +2180,8 @@ export function generatePseudoLegalMovesForPiece(
             grid[backRow][1] === null && !barricadeMap.has(`${backRow},1`) &&
             grid[backRow][2] === null && !barricadeMap.has(`${backRow},2`) &&
             grid[backRow][3] === null && !barricadeMap.has(`${backRow},3`) &&
-            !isSquareAttacked(grid, state.pieces, backRow, 3, enemy, state.barricades, state.webZones, state.slowZones) &&
-            !isSquareAttacked(grid, state.pieces, backRow, 2, enemy, state.barricades, state.webZones, state.slowZones)
+            !isSquareAttacked(grid, state.pieces, backRow, 3, enemy, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications) &&
+            !isSquareAttacked(grid, state.pieces, backRow, 2, enemy, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)
           ) {
             moves.push({ from: { r: backRow, c: 4 }, to: { r: backRow, c: 2 }, pieceUid: p.uid, castleSide: 'queenside' });
           }
@@ -1586,8 +2197,9 @@ export function generatePseudoLegalMovesForPiece(
           const nr = p.r + dr * step;
           const nc = p.c + dc * step;
           if (!inBounds(nr, nc)) break;
+          const key = `${nr},${nc}`;
           const occ = grid[nr][nc];
-          const bar = barricadeMap.get(`${nr},${nc}`);
+          const bar = barricadeMap.get(key);
           if (bar) {
             if (!screenSeen && bar.side === enemy) {
               moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, destroyBarricadeId: bar.id });
@@ -1596,27 +2208,31 @@ export function generatePseudoLegalMovesForPiece(
           }
           if (!screenSeen) {
             if (occ) {
+              if (fortMap.has(key)) break;
               screenSeen = true;
             } else {
               moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid });
+              if (unbridgedRivers.has(key)) break;
             }
           } else if (occ) {
             if (occ.side === enemy && (occ.invisibleTurns ?? 0) === 0) {
               moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: nc }, pieceUid: p.uid, capturedUid: occ.uid });
             }
             break;
+          } else if (unbridgedRivers.has(key)) {
+            break;
           }
-          if (webMap.has(`${nr},${nc}`)) break;
+          if (webMap.has(key)) break;
         }
       }
       break;
     }
     case 'dragon_horse':
-      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, slideCap, true, webMap, unbridgedRivers);
       pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, 1);
       break;
     case 'dragon_king':
-      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, slideCap, true, webMap, unbridgedRivers);
       pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, 1);
       break;
     case 'archbishop':
@@ -1624,7 +2240,7 @@ export function generatePseudoLegalMovesForPiece(
     case 'amazon': {
       const slideDirs =
         p.type === 'archbishop' ? DIAG_DIRS : p.type === 'chancellor' ? ORTHO_DIRS : ALL_DIRS;
-      pushSlideMoves(moves, grid, barricadeMap, p, slideDirs, slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, slideDirs, slideCap, true, webMap, unbridgedRivers);
       for (const [dr, dc] of KNIGHT_DIRS) {
         const nr = p.r + dr;
         const nc = p.c + dc;
@@ -1644,10 +2260,10 @@ export function generatePseudoLegalMovesForPiece(
       break;
     }
     case 'foot_guard':
-      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, Math.min(2, slideCap), true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, Math.min(2, slideCap), true, webMap, unbridgedRivers);
       break;
     case 'marshal':
-      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, slideCap, false, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, slideCap, false, webMap, unbridgedRivers);
       if (canCap) {
         for (const [dr, dc] of ALL_DIRS) {
           const nr = p.r + dr;
@@ -1664,20 +2280,85 @@ export function generatePseudoLegalMovesForPiece(
       }
       break;
     case 'bishop':
-      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, DIAG_DIRS, slideCap, true, webMap, unbridgedRivers);
       break;
     case 'rook':
-      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ORTHO_DIRS, slideCap, true, webMap, unbridgedRivers);
       break;
     case 'paladin':
-      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, Math.min(4, slideCap), true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, Math.min(4, slideCap), true, webMap, unbridgedRivers);
       break;
     case 'queen':
-      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, slideCap, true, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, slideCap, true, webMap, unbridgedRivers);
       break;
     case 'illusory_queen':
-      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, slideCap, false, webMap);
+      pushSlideMoves(moves, grid, barricadeMap, p, ALL_DIRS, slideCap, false, webMap, unbridgedRivers);
       break;
+    }
+  }
+
+  if ((p.fatiguedTurns ?? 0) > 0 && !p.isLeader) {
+    return moves.filter(
+      (m) => Math.max(Math.abs(m.to.r - p.r), Math.abs(m.to.c - p.c)) <= 1
+    );
+  }
+
+  const hornDashEligible =
+    !p.isLeader &&
+    p.type !== 'builder' &&
+    p.type !== 'mortar' &&
+    p.type !== 'illusory_queen' &&
+    (isFrontline(p.type) ||
+      p.type === 'knight' ||
+      p.type === 'xiangqi_horse' ||
+      p.type === 'camel_rider' ||
+      p.type === 'jaeger_rider' ||
+      p.type === 'dragoon' ||
+      p.type === 'chariot' ||
+      p.type === 'battering_ram' ||
+      p.type === 'nightrider' ||
+      p.type === 'mameluke' ||
+      p.type === 'guard' ||
+      p.type === 'foot_guard' ||
+      p.type === 'general' ||
+      p.type === 'silver_general' ||
+      p.type === 'gold_general');
+
+  if (
+    hornDashEligible &&
+    hasHornAuraMode(state.pieces, p, 'attack', state.hills, state.fortifications)
+  ) {
+    const fwd = forwardDir(p.side);
+    let furthestR = p.r;
+    for (const m of moves) {
+      if (
+        m.to.c === p.c &&
+        !m.capturedUid &&
+        !m.destroyBarricadeId &&
+        Math.sign(m.to.r - p.r) === fwd &&
+        Math.abs(m.to.r - p.r) > Math.abs(furthestR - p.r)
+      ) {
+        furthestR = m.to.r;
+      }
+    }
+    const bonusR = furthestR + fwd;
+    const prevBlockedByTerrain =
+      furthestR !== p.r &&
+      (unbridgedRivers.has(`${furthestR},${p.c}`) || webMap.has(`${furthestR},${p.c}`));
+    if (
+      !prevBlockedByTerrain &&
+      inBounds(bonusR, p.c) &&
+      grid[bonusR][p.c] === null &&
+      !barricadeMap.has(`${bonusR},${p.c}`) &&
+      !moves.some((m) => m.to.r === bonusR && m.to.c === p.c)
+    ) {
+      moves.push({
+        from: { r: p.r, c: p.c },
+        to: { r: bonusR, c: p.c },
+        pieceUid: p.uid,
+        isHornDash: true,
+      });
+    }
   }
 
   return moves;
@@ -1695,17 +2376,42 @@ function leavesOwnKingInCheck(state: BattleState, move: ChessMove): boolean {
     ? (state.barricades ?? []).filter((b) => b.id !== move.destroyBarricadeId)
     : state.barricades ?? [];
   const barricadeMap = buildBarricadeMap(state.barricades);
+  const fortAtDest = (state.fortifications ?? []).find(
+    (f) => f.r === move.to.r && f.c === move.to.c && f.side !== mover.side
+  );
+  const nextFortifications = fortAtDest
+    ? (state.fortifications ?? []).filter((f) => f.id !== fortAtDest.id)
+    : state.fortifications ?? [];
 
   let targetRetreatsTo: Coord | null = null;
   let targetStaysInPlace = false;
   if (target) {
-    if ((target.wardsLeft ?? 0) > 0) {
-      targetRetreatsTo = findWardRetreatSquare(grid, barricadeMap, target, move.from, move.to);
-    } else if (target.retreatsLeft > 0) {
-      targetRetreatsTo = findShieldRetreatSquare(grid, barricadeMap, target, move.from, move.to);
-    }
-    if (!targetRetreatsTo && (target.hitsLeft ?? 1) > 1) {
+    const isRamCharge =
+      mover.type === 'battering_ram' &&
+      Math.abs(move.to.r - move.from.r) + Math.abs(move.to.c - move.from.c) >= 2;
+    const fortBlocked =
+      Boolean(fortAtDest) && mover.type !== 'siege_golem' && mover.type !== 'battering_ram';
+    if (fortBlocked) {
       targetStaysInPlace = true;
+    } else {
+      if (mover.type !== 'executioner' && !isRamCharge) {
+        const targetWardSuppressed = isInInquisitorAura(
+          state.pieces,
+          target.r,
+          target.c,
+          state.hills,
+          state.fortifications
+        );
+        if ((target.wardsLeft ?? 0) > 0 && !targetWardSuppressed) {
+          targetRetreatsTo = findWardRetreatSquare(grid, barricadeMap, target, move.from, move.to);
+        } else if (target.retreatsLeft > 0) {
+          targetRetreatsTo = findShieldRetreatSquare(grid, barricadeMap, target, move.from, move.to);
+        }
+      }
+      const hitDmg = isRamCharge ? 2 : 1;
+      if (!targetRetreatsTo && (target.hitsLeft ?? 1) > hitDmg) {
+        targetStaysInPlace = true;
+      }
     }
   }
 
@@ -1738,7 +2444,17 @@ function leavesOwnKingInCheck(state: BattleState, move: ChessMove): boolean {
   }
 
   const nextGrid = buildBoardGrid(nextPieces);
-  return isKingInCheck(nextGrid, nextPieces, mover.side, nextBarricades, state.webZones, state.slowZones);
+  return isKingInCheck(
+    nextGrid,
+    nextPieces,
+    mover.side,
+    nextBarricades,
+    state.webZones,
+    state.slowZones,
+    state.rivers,
+    state.bridges,
+    nextFortifications
+  );
 }
 
 export function generateLegalMovesForPiece(
@@ -1889,12 +2605,23 @@ export function getRangedTargets(state: BattleState, shooterUid: string): Coord[
   const shooter = state.pieces.find((p) => p.uid === shooterUid);
   if (!shooter || shooter.rangedAttacksLeft <= 0 || (shooter.stunnedTurns ?? 0) > 0) return [];
   if (isSlowedByZone(shooter, state.slowZones)) return [];
-  const range = PIECE_DEFS[shooter.type].rangedRange ?? 0;
-  if (range <= 0) return [];
+  const baseRange = PIECE_DEFS[shooter.type].rangedRange ?? 0;
+  if (baseRange <= 0) return [];
+  const range = baseRange + getHillRangeBonus(shooter, state.hills);
 
   const grid = buildBoardGrid(state.pieces);
   const barricadeMap = buildBarricadeMap(state.barricades);
-  const inCheckNow = isKingInCheck(grid, state.pieces, shooter.side, state.barricades, state.webZones, state.slowZones);
+  const inCheckNow = isKingInCheck(
+    grid,
+    state.pieces,
+    shooter.side,
+    state.barricades,
+    state.webZones,
+    state.slowZones,
+    state.rivers,
+    state.bridges,
+    state.fortifications
+  );
   const enemy = oppositeSide(shooter.side);
   const targets: Coord[] = [];
 
@@ -1924,7 +2651,19 @@ export function getRangedTargets(state: BattleState, shooterUid: string): Coord[
       }
     }
     const nextGrid = buildBoardGrid(nextPieces);
-    if (!isKingInCheck(nextGrid, nextPieces, shooter.side, state.barricades, state.webZones, state.slowZones)) {
+    if (
+      !isKingInCheck(
+        nextGrid,
+        nextPieces,
+        shooter.side,
+        state.barricades,
+        state.webZones,
+        state.slowZones,
+        state.rivers,
+        state.bridges,
+        state.fortifications
+      )
+    ) {
       targets.push({ r: target.r, c: target.c });
     }
   }
@@ -1955,9 +2694,18 @@ function resolveProjectileStrike(
 
   const grid = buildBoardGrid(state.pieces);
   const barricadeMap = buildBarricadeMap(state.barricades);
-  const hitRoll = mode === 'ranged' ? rollD20() : 20;
-  const didHit = mode === 'magic_arrow' || hitRoll >= RANGED_HIT_DC;
-  const shieldRoll = didHit && target.type === 'shieldbearer' ? rollD20() : null;
+  const targetOnHill = isPieceOnHill(target, state.hills);
+  const targetShieldWall = isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c);
+  const effectiveRangedDC = RANGED_HIT_DC + (targetOnHill ? 2 : 0) + (targetShieldWall ? 3 : 0);
+  const shooterAtkBonus =
+    getBannerD20Modifier(state, shooter) +
+    (hasHornAuraMode(state.pieces, shooter, 'attack', state.hills, state.fortifications) ? 2 : 0);
+  const targetDefBonus =
+    getBannerD20Modifier(state, target) +
+    (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
+  const hitRoll = mode === 'ranged' ? rollD20() + shooterAtkBonus : 20;
+  const didHit = mode === 'magic_arrow' || hitRoll >= effectiveRangedDC;
+  const shieldRoll = didHit && target.type === 'shieldbearer' ? rollD20() + targetDefBonus : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
   const sanctuaryRoll = didHit && !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
   const sanctuaryBlocked = sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC;
@@ -1968,14 +2716,33 @@ function resolveProjectileStrike(
   const mirrorBlocked = mirrorRes.blocked;
   const mirrorRoll = mirrorRes.roll;
 
+  const targetFort =
+    didHit && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked
+      ? (state.fortifications ?? []).find(
+          (f) => f.r === target.r && f.c === target.c && f.side === target.side
+        )
+      : undefined;
+  const didFortBlock = Boolean(targetFort);
+  const nextFortifications = targetFort
+    ? (state.fortifications ?? []).filter((f) => f.id !== targetFort.id)
+    : state.fortifications ?? [];
+
   let didRetreat = false;
   let usedWardRetreat = false;
   let retreatCoord: Coord | null = null;
   let didDamageArmor = false;
   let didCapture = false;
 
-  if (didHit && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked) {
-    if ((target.wardsLeft ?? 0) > 0) {
+  const targetWardSuppressed = isInInquisitorAura(
+    state.pieces,
+    target.r,
+    target.c,
+    state.hills,
+    state.fortifications
+  );
+
+  if (didHit && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked && !didFortBlock) {
+    if ((target.wardsLeft ?? 0) > 0 && !targetWardSuppressed) {
       retreatCoord = findWardRetreatSquare(grid, barricadeMap, target);
       if (retreatCoord) {
         didRetreat = true;
@@ -2008,7 +2775,9 @@ function resolveProjectileStrike(
         nextPieces.push({ ...p, specialChargesLeft: p.specialChargesLeft - 1 });
       }
     } else if (p.uid === target.uid) {
-      if (mirrorBlocked) {
+      if (didFortBlock) {
+        nextPieces.push(p);
+      } else if (mirrorBlocked) {
         nextPieces.push(consumeMirrorImage(p));
       } else if (didRetreat && retreatCoord) {
         nextPieces.push({
@@ -2041,13 +2810,21 @@ function resolveProjectileStrike(
     const toStr = formatCoord(target.r, target.c);
     const shotName = mode === 'magic_arrow' ? 'випускає Магічну стрілу' : 'стріляє';
     const rollNote = mode === 'ranged' ? ` (d20:${hitRoll})` : '';
+    const hillNote =
+      targetOnHill && targetShieldWall
+        ? ' (пагорб + стіна щитів)'
+        : targetOnHill
+          ? ' (укриття пагорба)'
+          : targetShieldWall
+            ? ' (стіна щитів +3)'
+            : '';
 
     if (!didHit) {
       nextLog.unshift({
         id: nextLogId++,
         turn: state.turnNumber,
         side: shooter.side,
-        text: `${actor} стріляє у ${tDef.name} (${fromStr} → ${toStr}): d20 [${hitRoll}] < ${RANGED_HIT_DC} — промах!`,
+        text: `${actor} стріляє у ${tDef.name} (${fromStr} → ${toStr}): d20 [${hitRoll}] < ${effectiveRangedDC}${hillNote} — промах!`,
         tone: 'neutral',
       });
     } else if (shieldBlocked && shieldRoll !== null) {
@@ -2074,6 +2851,14 @@ function resolveProjectileStrike(
         text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але влучає у дзеркального двійника ${tDef.name} (d20 [${mirrorRoll}] ≤ ${MIRROR_IMAGE_MAX_ROLL})!`,
         tone: 'special',
       });
+    } else if (didFortBlock) {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: target.side,
+        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але редут поглинає постріл і руйнується, рятуючи ${tDef.name}!`,
+        tone: 'special',
+      });
     } else if (didRetreat && retreatCoord) {
       const reason = usedWardRetreat ? 'під магічним захистом відступає' : 'прикривається щитом і відступає';
       nextLog.unshift({
@@ -2089,7 +2874,7 @@ function resolveProjectileStrike(
         id: nextLogId++,
         turn: state.turnNumber,
         side: shooter.side,
-        text: `${actor} влучає${rollNote} у ${tDef.name} (${fromStr} ⌖ ${toStr}) — статуя тримається (лишилось ударів: ${leftHits}).`,
+        text: `${actor} влучає${rollNote} у ${tDef.name} (${fromStr} ⌖ ${toStr}) — броня тримається (лишилось ударів: ${leftHits}).`,
         tone: 'special',
       });
     } else {
@@ -2105,6 +2890,24 @@ function resolveProjectileStrike(
     if (nextLog.length > 80) nextLog.length = 80;
   }
 
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
+  if (didCapture) {
+    const dropRes = handleCaptureBannerDrop(target, { r: target.r, c: target.c }, nextDroppedBanners, nextSeq);
+    nextDroppedBanners = dropRes.banners;
+    nextSeq = dropRes.nextSeq;
+    if (dropRes.dropped && recordLog) {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: target.side,
+        text: `Штандарт (${formatCoord(target.r, target.c)}) падає на поле бою — союзники поруч втрачають бойовий дух (-2 d20)!`,
+        tone: 'special',
+      });
+      if (nextLog.length > 80) nextLog.length = 80;
+    }
+  }
+
   const nextSide = oppositeSide(state.turn);
   const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
 
@@ -2112,13 +2915,16 @@ function resolveProjectileStrike(
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
     captured: nextCaptured,
+    fortifications: nextFortifications,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: {
       from: { r: shooter.r, c: shooter.c },
-      to: { r: target.r, c: target.c },
-      kind: didRetreat ? 'retreat' : mode === 'magic_arrow' || mirrorBlocked ? 'spell' : 'ranged',
+      to: target.r !== undefined ? { r: target.r, c: target.c } : { r: shooter.r, c: shooter.c },
+      kind: didRetreat ? 'retreat' : mode === 'magic_arrow' || mirrorBlocked || didFortBlock ? 'spell' : 'ranged',
     },
     inCheck: null,
     log: nextLog,
@@ -2181,11 +2987,11 @@ export function getMagicArrowTargets(state: BattleState, archerUid: string): Coo
   if (!archer || !canMagicArrow) {
     return [];
   }
-  const range = PIECE_DEFS[archer.type].rangedRange ?? 4;
+  const range = (PIECE_DEFS[archer.type].rangedRange ?? 4) + getHillRangeBonus(archer, state.hills);
 
   const grid = buildBoardGrid(state.pieces);
   const barricadeMap = buildBarricadeMap(state.barricades);
-  const inCheckNow = isKingInCheck(grid, state.pieces, archer.side, state.barricades, state.webZones, state.slowZones);
+  const inCheckNow = isKingInCheck(grid, state.pieces, archer.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications);
   const enemy = oppositeSide(archer.side);
   const targets: Coord[] = [];
 
@@ -2538,6 +3344,9 @@ export function applyMagicStorm(
   // Track occupied squares during knockback so two retreating pieces don't overlap
   const occupiedKeys = new Set(state.pieces.map((p) => `${p.r},${p.c}`));
 
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
+
   for (const p of state.pieces) {
     if (p.uid === mage.uid) {
       nextPieces.push(consumeSpellCharge(p, 'mage', 'magic_storm'));
@@ -2552,12 +3361,20 @@ export function applyMagicStorm(
         continue;
       }
 
-      const roll = rollD20();
+      const bonus =
+        getBannerD20Modifier(state, p) +
+        (hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) ? 2 : 0) +
+        (isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c) ? 2 : 0);
+      const roll = rollD20() + bonus;
+      const wardSuppressed = isInInquisitorAura(state.pieces, p.r, p.c, state.hills, state.fortifications);
       if (roll >= MAGIC_STORM_DC) {
         const backR = p.r - forwardDir(p.side);
         const backC = p.c;
         const backKey = `${backR},${backC}`;
         if (
+          !hasActiveBannerKnockbackImmunity(state, p) &&
+          !hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) &&
+          !isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c) &&
           inBounds(backR, backC) &&
           grid[backR][backC] === null &&
           !barricadeMap.has(backKey) &&
@@ -2571,7 +3388,7 @@ export function applyMagicStorm(
           nextPieces.push(p);
           outcomesText.push(`${pName} (d20:${roll} ≥ ${MAGIC_STORM_DC} → втримався)`);
         }
-      } else if ((p.wardsLeft ?? 0) > 0) {
+      } else if ((p.wardsLeft ?? 0) > 0 && !wardSuppressed) {
         const wSq = findWardRetreatSquare(grid, barricadeMap, p);
         if (wSq && !occupiedKeys.has(`${wSq.r},${wSq.c}`)) {
           occupiedKeys.delete(`${p.r},${p.c}`);
@@ -2581,6 +3398,9 @@ export function applyMagicStorm(
         } else {
           occupiedKeys.delete(`${p.r},${p.c}`);
           if (!p.isSummon) nextCaptured.push({ ...p });
+          const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
           if (p.side === 'enemy') enemyKills++;
           outcomesText.push(`${pName} (d20:${roll} < ${MAGIC_STORM_DC} → зникає!)`);
         }
@@ -2591,6 +3411,9 @@ export function applyMagicStorm(
       } else {
         occupiedKeys.delete(`${p.r},${p.c}`);
         if (!p.isSummon) nextCaptured.push({ ...p });
+        const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+        nextDroppedBanners = dropRes.banners;
+        nextSeq = dropRes.nextSeq;
         if (p.side === 'enemy') enemyKills++;
         outcomesText.push(`${pName} (d20:${roll} < ${MAGIC_STORM_DC} → зникає!)`);
       }
@@ -2622,8 +3445,10 @@ export function applyMagicStorm(
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: { from: { r: mage.r, c: mage.c }, to: center, kind: 'spell' },
     inCheck: null,
@@ -2646,14 +3471,15 @@ export function getMagicBoltTargets(state: BattleState, warlockUid: string): Coo
   const warlock = state.pieces.find((p) => p.uid === warlockUid);
   if (!warlock || !canCastSpellKind(warlock, 'warlock', 'magic_bolts')) return [];
   const grid = buildBoardGrid(state.pieces);
-  if (isKingInCheck(grid, state.pieces, warlock.side, state.barricades, state.webZones)) return [];
+  if (isKingInCheck(grid, state.pieces, warlock.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) return [];
 
+  const maxRange = 2 + getHillRangeBonus(warlock, state.hills);
   const enemy = oppositeSide(warlock.side);
   const targets: Coord[] = [];
   for (const p of state.pieces) {
     if (p.side !== enemy || p.isLeader || (p.invisibleTurns ?? 0) > 0) continue;
     const dist = Math.max(Math.abs(p.r - warlock.r), Math.abs(p.c - warlock.c));
-    if (dist >= 1 && dist <= 2) {
+    if (dist >= 1 && dist <= maxRange) {
       targets.push({ r: p.r, c: p.c });
     }
   }
@@ -2674,7 +3500,10 @@ export function applyMagicBolts(
     return state;
   }
 
-  const shieldRoll = target.type === 'shieldbearer' ? rollD20() : null;
+  const targetDefBonus =
+    getBannerD20Modifier(state, target) +
+    (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
+  const shieldRoll = target.type === 'shieldbearer' ? rollD20() + targetDefBonus : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
   const sanctuaryRoll = !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
   const sanctuaryBlocked = sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC;
@@ -2684,7 +3513,10 @@ export function applyMagicBolts(
       : { blocked: false, roll: null };
   const mirrorBlocked = mirrorRes.blocked;
   const mirrorRoll = mirrorRes.roll;
-  const rolls = shieldBlocked || sanctuaryBlocked || mirrorBlocked ? [] : [rollD20(), rollD20(), rollD20()];
+  const rolls =
+    shieldBlocked || sanctuaryBlocked || mirrorBlocked
+      ? []
+      : [rollD20() + targetDefBonus, rollD20() + targetDefBonus, rollD20() + targetDefBonus];
   const failed = !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked && rolls.some((r) => r < WARLOCK_BOLTS_DC);
 
   const grid = buildBoardGrid(state.pieces);
@@ -2693,9 +3525,16 @@ export function applyMagicBolts(
   let wardCoord: Coord | null = null;
   let didArmorHit = false;
   let didKill = false;
+  const wardSuppressed = isInInquisitorAura(
+    state.pieces,
+    target.r,
+    target.c,
+    state.hills,
+    state.fortifications
+  );
 
   if (failed) {
-    if ((target.wardsLeft ?? 0) > 0) {
+    if ((target.wardsLeft ?? 0) > 0 && !wardSuppressed) {
       wardCoord = findWardRetreatSquare(grid, barricadeMap, target);
       if (wardCoord) didWardRetreat = true;
     }
@@ -2703,6 +3542,14 @@ export function applyMagicBolts(
       if ((target.hitsLeft ?? 1) > 1) didArmorHit = true;
       else didKill = true;
     }
+  }
+
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
+  if (didKill) {
+    const dropRes = handleCaptureBannerDrop(target, targetCoord, nextDroppedBanners, nextSeq);
+    nextDroppedBanners = dropRes.banners;
+    nextSeq = dropRes.nextSeq;
   }
 
   const nextCaptured = [...state.captured];
@@ -2773,8 +3620,10 @@ export function applyMagicBolts(
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: {
       from: { r: warlock.r, c: warlock.c },
@@ -2977,6 +3826,757 @@ export function applyBuildBarricade(
   return completeTurnState(nextState, state.turn, recordLog);
 }
 
+// ---------- ENGINEER: FORTIFICATION, PONTOON BRIDGE & DEMOLISH ----------
+
+export function getEngineerBuildFortCoord(state: BattleState, engineerUid: string): Coord | null {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng || !canCastSpellKind(eng, 'engineer', 'engineer_ops')) return null;
+  const grid = buildBoardGrid(state.pieces);
+  if (
+    isKingInCheck(
+      grid,
+      state.pieces,
+      eng.side,
+      state.barricades,
+      state.webZones,
+      state.slowZones,
+      state.rivers,
+      state.bridges,
+      state.fortifications
+    )
+  ) {
+    return null;
+  }
+  const key = `${eng.r},${eng.c}`;
+  const riverSet = buildRiverSet(state.rivers);
+  const fortMap = buildFortMap(state.fortifications);
+  if (riverSet.has(key) || fortMap.has(key)) return null;
+  return { r: eng.r, c: eng.c };
+}
+
+export function getEngineerBridgeSquares(state: BattleState, engineerUid: string): Coord[] {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng || !canCastSpellKind(eng, 'engineer', 'engineer_ops')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (
+    isKingInCheck(
+      grid,
+      state.pieces,
+      eng.side,
+      state.barricades,
+      state.webZones,
+      state.slowZones,
+      state.rivers,
+      state.bridges,
+      state.fortifications
+    )
+  ) {
+    return [];
+  }
+  const unbridgedRivers = buildUnbridgedRiverSet(state.rivers, state.bridges);
+  if (unbridgedRivers.size === 0) return [];
+  const barricadeMap = buildBarricadeMap(state.barricades);
+  const squares: Coord[] = [];
+  for (const [dr, dc] of ALL_DIRS) {
+    const nr = eng.r + dr;
+    const nc = eng.c + dc;
+    if (!inBounds(nr, nc)) continue;
+    const key = `${nr},${nc}`;
+    if (!unbridgedRivers.has(key) || barricadeMap.has(key)) continue;
+    const occ = grid[nr][nc];
+    if (occ && occ.side !== eng.side) continue;
+    squares.push({ r: nr, c: nc });
+  }
+  return squares;
+}
+
+export function getEngineerDemolishTargets(state: BattleState, engineerUid: string): Coord[] {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng || !canCastSpellKind(eng, 'engineer', 'engineer_ops')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (
+    isKingInCheck(
+      grid,
+      state.pieces,
+      eng.side,
+      state.barricades,
+      state.webZones,
+      state.slowZones,
+      state.rivers,
+      state.bridges,
+      state.fortifications
+    )
+  ) {
+    return [];
+  }
+  const barricadeMap = buildBarricadeMap(state.barricades);
+  const fortMap = buildFortMap(state.fortifications);
+  const trapKeys = new Set(
+    (state.traps ?? []).filter((t) => t.side !== eng.side).map((t) => `${t.r},${t.c}`)
+  );
+  const targets: Coord[] = [];
+  for (const [dr, dc] of ALL_DIRS) {
+    const nr = eng.r + dr;
+    const nc = eng.c + dc;
+    if (!inBounds(nr, nc)) continue;
+    const key = `${nr},${nc}`;
+    const bar = barricadeMap.get(key);
+    const fort = fortMap.get(key);
+    const hasEnemyTrap = trapKeys.has(key);
+    const hasEnemyBar = Boolean(bar && bar.side !== eng.side);
+    const hasEnemyFort = Boolean(fort && fort.side !== eng.side);
+    if (!hasEnemyTrap && !hasEnemyBar && !hasEnemyFort) continue;
+    if (hasEnemyBar || hasEnemyFort) {
+      const remBars = (state.barricades ?? []).filter((b) => !(b.r === nr && b.c === nc));
+      const remForts = (state.fortifications ?? []).filter((f) => !(f.r === nr && f.c === nc));
+      if (
+        isKingInCheck(
+          grid,
+          state.pieces,
+          eng.side,
+          remBars,
+          state.webZones,
+          state.slowZones,
+          state.rivers,
+          state.bridges,
+          remForts
+        )
+      ) {
+        continue;
+      }
+    }
+    targets.push({ r: nr, c: nc });
+  }
+  return targets;
+}
+
+export function applyEngineerBuildFort(
+  state: BattleState,
+  engineerUid: string,
+  recordLog = true
+): BattleState {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng || !getEngineerBuildFortCoord(state, engineerUid)) return state;
+
+  const nextSeq = state.nextSummonSeq;
+  const newFort: BattleFortification = {
+    id: `fort-${eng.side}-${nextSeq}`,
+    r: eng.r,
+    c: eng.c,
+    side: eng.side,
+  };
+  const nextPieces = state.pieces.map((p) =>
+    p.uid === engineerUid ? consumeSpellCharge(p, 'engineer', 'engineer_ops') : p
+  );
+  const nextFortifications = [...(state.fortifications ?? []), newFort];
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const eName = PIECE_DEFS[eng.type].name;
+    const actor = eng.side === 'player' ? `${eName} ${eng.name}` : `${eName} ворога`;
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: eng.side,
+      text: `${actor} споруджує кам’яний редут на ${formatCoord(eng.r, eng.c)} (поглинає 1 удар).`,
+      tone: 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    fortifications: nextFortifications,
+    nextSummonSeq: nextSeq + 1,
+    enPassant: null,
+    lastMove: { from: { r: eng.r, c: eng.c }, to: { r: eng.r, c: eng.c }, kind: 'fort' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+export function applyEngineerBuildBridge(
+  state: BattleState,
+  engineerUid: string,
+  target: Coord,
+  recordLog = true
+): BattleState {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng) return state;
+  const valid = getEngineerBridgeSquares(state, engineerUid).some(
+    (sq) => sq.r === target.r && sq.c === target.c
+  );
+  if (!valid) return state;
+
+  const nextPieces = state.pieces.map((p) =>
+    p.uid === engineerUid ? consumeSpellCharge(p, 'engineer', 'engineer_ops') : p
+  );
+  const nextBridges = [...(state.bridges ?? []), { r: target.r, c: target.c }];
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const eName = PIECE_DEFS[eng.type].name;
+    const actor = eng.side === 'player' ? `${eName} ${eng.name}` : `${eName} ворога`;
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: eng.side,
+      text: `${actor} наводить понтонний міст через річку на ${formatCoord(target.r, target.c)}.`,
+      tone: 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    bridges: nextBridges,
+    enPassant: null,
+    lastMove: { from: { r: eng.r, c: eng.c }, to: target, kind: 'bridge' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+export function applyEngineerDemolish(
+  state: BattleState,
+  engineerUid: string,
+  target: Coord,
+  recordLog = true
+): BattleState {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng) return state;
+  const valid = getEngineerDemolishTargets(state, engineerUid).some(
+    (sq) => sq.r === target.r && sq.c === target.c
+  );
+  if (!valid) return state;
+
+  const nextPieces = state.pieces.map((p) =>
+    p.uid === engineerUid ? consumeSpellCharge(p, 'engineer', 'engineer_ops') : p
+  );
+  const nextTraps = (state.traps ?? []).filter(
+    (t) => !(t.r === target.r && t.c === target.c && t.side !== eng.side)
+  );
+  const nextBarricades = (state.barricades ?? []).filter(
+    (b) => !(b.r === target.r && b.c === target.c && b.side !== eng.side)
+  );
+  const nextFortifications = (state.fortifications ?? []).filter(
+    (f) => !(f.r === target.r && f.c === target.c && f.side !== eng.side)
+  );
+
+  const removedLabels: string[] = [];
+  if (nextFortifications.length < (state.fortifications ?? []).length) removedLabels.push('ворожий редут');
+  if (nextBarricades.length < (state.barricades ?? []).length) removedLabels.push('барикаду');
+  if (nextTraps.length < (state.traps ?? []).length) removedLabels.push('пастку');
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const eName = PIECE_DEFS[eng.type].name;
+    const actor = eng.side === 'player' ? `${eName} ${eng.name}` : `${eName} ворога`;
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: eng.side,
+      text: `${actor} розміновує/руйнує ${removedLabels.join(' і ') || 'укріплення'} на ${formatCoord(target.r, target.c)}.`,
+      tone: 'capture',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    traps: nextTraps,
+    barricades: nextBarricades,
+    fortifications: nextFortifications,
+    enPassant: null,
+    lastMove: { from: { r: eng.r, c: eng.c }, to: target, kind: 'capture' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: 0,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+// ---------- ENGINEER: RELOAD BATTERY / RANGED SUPPLY ----------
+
+export function getEngineerReloadTargets(state: BattleState, engineerUid: string): Coord[] {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  if (!eng || !canCastSpellKind(eng, 'engineer', 'engineer_ops')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (
+    isKingInCheck(
+      grid,
+      state.pieces,
+      eng.side,
+      state.barricades,
+      state.webZones,
+      state.slowZones,
+      state.rivers,
+      state.bridges,
+      state.fortifications
+    )
+  ) {
+    return [];
+  }
+
+  const targets: Coord[] = [];
+  for (const p of state.pieces) {
+    if (p.side !== eng.side || p.uid === eng.uid) continue;
+    if (Math.max(Math.abs(p.r - eng.r), Math.abs(p.c - eng.c)) !== 1) continue;
+    if (p.type === 'mortar') {
+      const maxShells = PIECE_DEFS.mortar.maxSpecialCharges ?? 4;
+      if (p.mortarMovedLastTurn || p.specialChargesLeft < maxShells) {
+        targets.push({ r: p.r, c: p.c });
+      }
+      continue;
+    }
+    const maxArrows = PIECE_DEFS[p.type].maxRangedAttacks ?? 0;
+    if (maxArrows > 0 && p.rangedAttacksLeft < maxArrows) {
+      targets.push({ r: p.r, c: p.c });
+    }
+  }
+  return targets;
+}
+
+export function applyEngineerReload(
+  state: BattleState,
+  engineerUid: string,
+  targetCoord: Coord,
+  recordLog = true
+): BattleState {
+  const eng = state.pieces.find((p) => p.uid === engineerUid);
+  const ally = state.pieces.find(
+    (p) => p.r === targetCoord.r && p.c === targetCoord.c && p.side === eng?.side
+  );
+  if (!eng || !ally) return state;
+  const valid = getEngineerReloadTargets(state, engineerUid).some(
+    (sq) => sq.r === targetCoord.r && sq.c === targetCoord.c
+  );
+  if (!valid) return state;
+
+  let reloadDesc = '';
+  const nextPieces = state.pieces.map((p) => {
+    if (p.uid === eng.uid) return consumeSpellCharge(p, 'engineer', 'engineer_ops');
+    if (p.uid === ally.uid) {
+      if (p.type === 'mortar') {
+        const maxShells = PIECE_DEFS.mortar.maxSpecialCharges ?? 4;
+        const nextShells = Math.min(maxShells, p.specialChargesLeft + 1);
+        reloadDesc = `закріплює лафет і подає снаряд Мортирі (${nextShells}/${maxShells})`;
+        return { ...p, mortarMovedLastTurn: false, specialChargesLeft: nextShells };
+      }
+      const maxArrows = PIECE_DEFS[p.type].maxRangedAttacks ?? 0;
+      const nextArrows = Math.min(maxArrows, p.rangedAttacksLeft + 1);
+      reloadDesc = `поповнює боєкомплект ${PIECE_DEFS[p.type].name} (${nextArrows}/${maxArrows})`;
+      return { ...p, rangedAttacksLeft: nextArrows };
+    }
+    return p;
+  });
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const eName = PIECE_DEFS[eng.type].name;
+    const actor = eng.side === 'player' ? `${eName} ${eng.name}` : `${eName} ворога`;
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: eng.side,
+      text: `${actor} ${reloadDesc} на ${formatCoord(targetCoord.r, targetCoord.c)}.`,
+      tone: 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
+    enPassant: null,
+    lastMove: { from: { r: eng.r, c: eng.c }, to: targetCoord, kind: 'siege' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+// ---------- MORTAR: HIGH-ARC SHELLING (3..6 / +1 on hill) ----------
+
+export const MORTAR_DC = 8;
+
+export function getMortarShellTargets(state: BattleState, mortarUid: string): Coord[] {
+  const mortar = state.pieces.find((p) => p.uid === mortarUid);
+  if (
+    !mortar ||
+    mortar.type !== 'mortar' ||
+    (mortar.stunnedTurns ?? 0) > 0 ||
+    mortar.specialChargesLeft <= 0 ||
+    !isMortarBraced(state, mortar)
+  ) {
+    return [];
+  }
+  const grid = buildBoardGrid(state.pieces);
+  if (
+    isKingInCheck(
+      grid,
+      state.pieces,
+      mortar.side,
+      state.barricades,
+      state.webZones,
+      state.slowZones,
+      state.rivers,
+      state.bridges,
+      state.fortifications
+    )
+  ) {
+    return [];
+  }
+
+  const enemy = oppositeSide(mortar.side);
+  const maxRange = 6 + getHillRangeBonus(mortar, state.hills);
+  const barricadeMap = buildBarricadeMap(state.barricades);
+  const fortMap = buildFortMap(state.fortifications);
+  const trapKeys = new Set((state.traps ?? []).filter((t) => t.side === enemy).map((t) => `${t.r},${t.c}`));
+  const webMap = buildWebMap(state.webZones);
+  const targets: Coord[] = [];
+
+  for (let r = 0; r < BOARD_ROWS; r++) {
+    for (let c = 0; c < BOARD_COLS; c++) {
+      const dist = Math.max(Math.abs(r - mortar.r), Math.abs(c - mortar.c));
+      if (dist < 3 || dist > maxRange) continue;
+      const key = `${r},${c}`;
+      const occ = grid[r][c];
+      const hasDirectEnemy = Boolean(occ && occ.side === enemy && !occ.isLeader && (occ.invisibleTurns ?? 0) === 0);
+      const bar = barricadeMap.get(key);
+      const fort = fortMap.get(key);
+      const web = webMap.get(key);
+      const hasEnemyObstacle =
+        (bar && bar.side === enemy) ||
+        (fort && fort.side === enemy) ||
+        trapKeys.has(key) ||
+        (web && web.side === enemy);
+      const hasOrthoSplashEnemy = ORTHO_DIRS.some(([dr, dc]) => {
+        const nr = r + dr;
+        const nc = c + dc;
+        if (!inBounds(nr, nc)) return false;
+        const nOcc = grid[nr][nc];
+        return Boolean(nOcc && nOcc.side === enemy && !nOcc.isLeader && (nOcc.invisibleTurns ?? 0) === 0);
+      });
+      if (hasDirectEnemy || hasEnemyObstacle || hasOrthoSplashEnemy) {
+        targets.push({ r, c });
+      }
+    }
+  }
+  return targets;
+}
+
+export function applyMortarShell(
+  state: BattleState,
+  mortarUid: string,
+  targetCoord: Coord,
+  recordLog = true
+): BattleState {
+  const mortar = state.pieces.find((p) => p.uid === mortarUid);
+  if (
+    !mortar ||
+    mortar.type !== 'mortar' ||
+    (mortar.stunnedTurns ?? 0) > 0 ||
+    mortar.specialChargesLeft <= 0 ||
+    !isMortarBraced(state, mortar)
+  ) {
+    return state;
+  }
+  const valid = getMortarShellTargets(state, mortarUid).some(
+    (sq) => sq.r === targetCoord.r && sq.c === targetCoord.c
+  );
+  if (!valid) return state;
+
+  const enemy = oppositeSide(mortar.side);
+  const tKey = `${targetCoord.r},${targetCoord.c}`;
+  const prevBars = (state.barricades ?? []).length;
+  const prevForts = (state.fortifications ?? []).length;
+  const prevTraps = (state.traps ?? []).length;
+  const prevWebs = (state.webZones ?? []).length;
+
+  const nextBarricades = (state.barricades ?? []).filter((b) => `${b.r},${b.c}` !== tKey);
+  const nextFortifications = (state.fortifications ?? []).filter((f) => `${f.r},${f.c}` !== tKey);
+  const nextTraps = (state.traps ?? []).filter((t) => `${t.r},${t.c}` !== tKey);
+  const nextWebZones = (state.webZones ?? []).filter(
+    (w) => !(Math.abs(w.r - targetCoord.r) <= 1 && Math.abs(w.c - targetCoord.c) <= 1 && w.side === enemy)
+  );
+  const destroyedObstacles =
+    (prevBars - nextBarricades.length) +
+    (prevForts - nextFortifications.length) +
+    (prevTraps - nextTraps.length) +
+    (prevWebs - nextWebZones.length);
+
+  const grid = buildBoardGrid(state.pieces);
+  const nextBarMap = buildBarricadeMap(nextBarricades);
+  const occupiedKeys = new Set(state.pieces.map((p) => `${p.r},${p.c}`));
+  const nextCaptured = [...state.captured];
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
+  const nextPieces: BattlePiece[] = [];
+  const outcomesText: string[] = [];
+  let enemyKills = 0;
+
+  const mortarBonus =
+    getBannerD20Modifier(state, mortar) +
+    (hasHornAuraMode(state.pieces, mortar, 'attack', state.hills, state.fortifications) ? 2 : 0);
+
+  const orthoNeighborKeys = new Set(
+    ORTHO_DIRS.map(([dr, dc]) => `${targetCoord.r + dr},${targetCoord.c + dc}`)
+  );
+
+  for (const p of state.pieces) {
+    if (p.uid === mortar.uid) {
+      nextPieces.push({ ...p, specialChargesLeft: Math.max(0, p.specialChargesLeft - 1) });
+      continue;
+    }
+
+    const pKey = `${p.r},${p.c}`;
+    const isDirect = pKey === tKey && p.side === enemy && !p.isLeader && (p.invisibleTurns ?? 0) === 0;
+    const isSplash =
+      !isDirect &&
+      orthoNeighborKeys.has(pKey) &&
+      p.side === enemy &&
+      !p.isLeader &&
+      (p.invisibleTurns ?? 0) === 0;
+
+    if (!isDirect && !isSplash) {
+      nextPieces.push(p);
+      continue;
+    }
+
+    const pName = PIECE_DEFS[p.type].shortName;
+    if (isSplash && isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c)) {
+      outcomesText.push(`${pName} (Стіна щитів прикрила від осколків)`);
+      nextPieces.push(p);
+      continue;
+    }
+
+    const roll = rollD20() + (isDirect ? mortarBonus : 0);
+    const dc = isDirect ? MORTAR_DC : 14;
+    if (roll < dc) {
+      outcomesText.push(`${pName} (${isDirect ? 'промах' : 'ухил від осколків'} d20:${roll})`);
+      nextPieces.push(p);
+      continue;
+    }
+
+    const sanctuaryRoll = (p.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
+    if (sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC) {
+      outcomesText.push(`${pName} (Святилище d20:${sanctuaryRoll})`);
+      nextPieces.push(p);
+      continue;
+    }
+
+    const mirrorRes = tryMirrorImageBlock(p, recordLog);
+    if (mirrorRes.blocked) {
+      nextPieces.push(consumeMirrorImage(p));
+      outcomesText.push(`${pName} (Дзеркало d20:${mirrorRes.roll})`);
+      continue;
+    }
+
+    const wardSuppressed = isInInquisitorAura(
+      state.pieces,
+      p.r,
+      p.c,
+      state.hills,
+      state.fortifications
+    );
+    if ((p.wardsLeft ?? 0) > 0 && !wardSuppressed) {
+      const wSq = findWardRetreatSquare(grid, nextBarMap, p);
+      if (wSq && !occupiedKeys.has(`${wSq.r},${wSq.c}`)) {
+        occupiedKeys.delete(pKey);
+        occupiedKeys.add(`${wSq.r},${wSq.c}`);
+        nextPieces.push({
+          ...p,
+          r: wSq.r,
+          c: wSq.c,
+          hasMoved: true,
+          wardsLeft: Math.max(0, (p.wardsLeft ?? 0) - 1),
+        });
+        outcomesText.push(`${pName} (захист відвів на ${formatCoord(wSq.r, wSq.c)})`);
+        continue;
+      }
+    }
+
+    if ((p.hitsLeft ?? 1) > 1) {
+      const left = (p.hitsLeft ?? 1) - 1;
+      nextPieces.push({ ...p, hitsLeft: left });
+      outcomesText.push(`${pName} (броня -1, лишилось ${left})`);
+    } else {
+      occupiedKeys.delete(pKey);
+      if (!p.isSummon) nextCaptured.push({ ...p });
+      const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+      nextDroppedBanners = dropRes.banners;
+      nextSeq = dropRes.nextSeq;
+      enemyKills++;
+      outcomesText.push(`${pName} (${isDirect ? 'пряме влучання' : 'осколки'} d20:${roll} → знищено!)`);
+    }
+  }
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const mName = PIECE_DEFS[mortar.type].name;
+    const actor = mortar.side === 'player' ? `${mName} ${mortar.name}` : mName;
+    if (destroyedObstacles > 0) outcomesText.push(`знесено укріплень: ${destroyedObstacles}`);
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: mortar.side,
+      text: `${actor} б’є навісним залпом по ${formatCoord(targetCoord.r, targetCoord.c)}: ${outcomesText.join('; ') || 'вибух укріплень'}.`,
+      tone: enemyKills > 0 ? 'capture' : 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
+    captured: nextCaptured,
+    barricades: nextBarricades,
+    fortifications: nextFortifications,
+    traps: nextTraps,
+    webZones: tickWebZonesOnTurnEnd(nextWebZones),
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
+    enPassant: null,
+    lastMove: { from: { r: mortar.r, c: mortar.c }, to: targetCoord, kind: 'siege' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    enemyCapturedCount: state.enemyCapturedCount + enemyKills,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    halfMoveClock: enemyKills > 0 || destroyedObstacles > 0 ? 0 : state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+// ---------- HORNBLOWER: TOGGLE RHYTHM (ATTACK / DEFENSE) ----------
+
+export function canToggleHornRhythm(state: BattleState, hornUid: string): boolean {
+  const horn = state.pieces.find((p) => p.uid === hornUid);
+  if (!horn || horn.type !== 'hornblower' || (horn.stunnedTurns ?? 0) > 0 || horn.specialChargesLeft <= 0) {
+    return false;
+  }
+  const grid = buildBoardGrid(state.pieces);
+  return !isKingInCheck(
+    grid,
+    state.pieces,
+    horn.side,
+    state.barricades,
+    state.webZones,
+    state.slowZones,
+    state.rivers,
+    state.bridges,
+    state.fortifications
+  );
+}
+
+export function applyToggleHornRhythm(
+  state: BattleState,
+  hornUid: string,
+  recordLog = true
+): BattleState {
+  const horn = state.pieces.find((p) => p.uid === hornUid);
+  if (!horn || !canToggleHornRhythm(state, hornUid)) return state;
+  const nextMode: 'attack' | 'defense' = (horn.hornMode ?? 'defense') === 'defense' ? 'attack' : 'defense';
+
+  const nextPieces = state.pieces.map((p) =>
+    p.uid === horn.uid
+      ? { ...p, hornMode: nextMode, specialChargesLeft: Math.max(0, p.specialChargesLeft - 1) }
+      : p
+  );
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const hName = PIECE_DEFS[horn.type].name;
+    const actor = horn.side === 'player' ? `${hName} ${horn.name}` : `${hName} ворога`;
+    const modeLabel =
+      nextMode === 'attack'
+        ? '«Сурму Наступу» (+2 d20 атаки, +1 крок вперед)'
+        : '«Дзвін Стояння» (+2 d20 оборони, імунітет до відкидання)';
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: horn.side,
+      text: `${actor} сурмить ${modeLabel} на ${formatCoord(horn.r, horn.c)}.`,
+      tone: 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
+    enPassant: null,
+    lastMove: { from: { r: horn.r, c: horn.c }, to: { r: horn.r, c: horn.c }, kind: 'horn' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
 // ---------- WARD MAGE: CAST WARD (+2 wards to allied piece) ----------
 
 export function getWardTargets(state: BattleState, mageUid: string): Coord[] {
@@ -3068,9 +4668,13 @@ function tickStatusesOnTurnEnd(
     let nextMirrorTurns = p.mirrorTurns;
     let nextMirrorImages = p.mirrorImages;
     let nextAcid = p.acidTurns;
+    let nextFatigued = p.fatiguedTurns;
 
     if (p.side === endingSide && nextStun && nextStun > 0) {
       nextStun = nextStun > 1 ? nextStun - 1 : undefined;
+    }
+    if (p.side === endingSide && nextFatigued && nextFatigued > 0) {
+      nextFatigued = nextFatigued > 1 ? nextFatigued - 1 : undefined;
     }
     if (p.side === nextSide && nextInvis && nextInvis > 0) {
       nextInvis = nextInvis > 1 ? nextInvis - 1 : undefined;
@@ -3091,7 +4695,8 @@ function tickStatusesOnTurnEnd(
       nextSanctuary === p.sanctuaryTurns &&
       nextMirrorTurns === p.mirrorTurns &&
       nextMirrorImages === p.mirrorImages &&
-      nextAcid === p.acidTurns
+      nextAcid === p.acidTurns &&
+      nextFatigued === p.fatiguedTurns
     ) {
       return p;
     }
@@ -3103,6 +4708,7 @@ function tickStatusesOnTurnEnd(
       mirrorTurns: nextMirrorTurns,
       mirrorImages: nextMirrorImages,
       acidTurns: nextAcid,
+      fatiguedTurns: nextFatigued,
     };
   });
 }
@@ -3122,6 +4728,7 @@ export function getTelepathMindControlTargets(state: BattleState, telepathUid: s
   const targets: Coord[] = [];
   for (const target of state.pieces) {
     if (target.side !== enemy || target.isLeader || (target.invisibleTurns ?? 0) > 0) continue;
+    if (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications)) continue;
     const simulated = state.pieces.map((p) =>
       p.uid === target.uid
         ? { ...p, side: caster.side, stunnedTurns: undefined, invisibleTurns: undefined }
@@ -3536,11 +5143,18 @@ export function applyCommandRetreat(
 
   const grid = buildBoardGrid(state.pieces);
   const barricadeMap = buildBarricadeMap(state.barricades);
-  const roll = rollD20();
+  const immuneToPush =
+    hasActiveBannerKnockbackImmunity(state, target) ||
+    hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ||
+    isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c);
+  const roll =
+    rollD20() +
+    getBannerD20Modifier(state, target) +
+    (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
   let forcedCoord: Coord | null = null;
   let boxedIn = false;
 
-  if (roll < COMMAND_DC) {
+  if (!immuneToPush && roll < COMMAND_DC) {
     const dr = Math.sign(target.r - caster.r);
     const dc = Math.sign(target.c - caster.c);
     const backStep = -forwardDir(target.side);
@@ -3578,7 +5192,9 @@ export function applyCommandRetreat(
     const actor = caster.side === 'player' ? `${cDef.name} ${caster.name}` : cDef.name;
     const tName = target.side === 'player' ? `${tDef.name} ${target.name}` : tDef.name;
     let outcomeText: string;
-    if (roll >= COMMAND_DC) {
+    if (immuneToPush) {
+      outcomeText = `бойовий стрій / аура не дає відступити — ${tName} тримає позицію!`;
+    } else if (roll >= COMMAND_DC) {
       outcomeText = `d20 [${roll}] ≥ ${COMMAND_DC} — ${tName} встояв!`;
     } else if (forcedCoord) {
       outcomeText = `d20 [${roll}] < ${COMMAND_DC} — ${tName} змушений відступити на ${formatCoord(forcedCoord.r, forcedCoord.c)}!`;
@@ -3635,9 +5251,10 @@ export function getFireballOptions(state: BattleState, casterUid: string): Fireb
   const trapKeys = new Set((state.traps ?? []).filter((t) => t.side === caster.side).map((t) => `${t.r},${t.c}`));
   const webMap = buildWebMap(state.webZones);
   const options: FireballOption[] = [];
+  const fbRange = 5 + getHillRangeBonus(caster, state.hills);
 
-  for (let cr = Math.max(0, caster.r - 5); cr <= Math.min(BOARD_ROWS - 1, caster.r + 5); cr++) {
-    for (let cc = Math.max(0, caster.c - 5); cc <= Math.min(BOARD_COLS - 1, caster.c + 5); cc++) {
+  for (let cr = Math.max(0, caster.r - fbRange); cr <= Math.min(BOARD_ROWS - 1, caster.r + fbRange); cr++) {
+    for (let cc = Math.max(0, caster.c - fbRange); cc <= Math.min(BOARD_COLS - 1, caster.c + fbRange); cc++) {
       if (cr === caster.r && cc === caster.c) continue;
       const affectedSquares: Coord[] = [];
       const keySet = new Set<string>();
@@ -3663,7 +5280,7 @@ export function getFireballOptions(state: BattleState, casterUid: string): Fireb
       if (obstacleCount > 0) {
         const remBars = (state.barricades ?? []).filter((b) => !keySet.has(`${b.r},${b.c}`));
         const remWebs = (state.webZones ?? []).filter((w) => !keySet.has(`${w.r},${w.c}`));
-        if (isKingInCheck(grid, state.pieces, caster.side, remBars, remWebs)) continue;
+        if (isKingInCheck(grid, state.pieces, caster.side, remBars, remWebs, state.slowZones, state.rivers, state.bridges, state.fortifications)) continue;
       }
 
       options.push({ center: { r: cr, c: cc }, affectedSquares, enemyCount, obstacleCount });
@@ -3681,7 +5298,8 @@ export function applyFireball(
   const caster = state.pieces.find((p) => p.uid === casterUid);
   if (!caster || !canCastSpellKind(caster, 'pyromancer', 'fireball')) return state;
   const dist = Math.max(Math.abs(center.r - caster.r), Math.abs(center.c - caster.c));
-  if (dist === 0 || dist > 5 || !inBounds(center.r, center.c)) return state;
+  const fbRange = 5 + getHillRangeBonus(caster, state.hills);
+  if (dist === 0 || dist > fbRange || !inBounds(center.r, center.c)) return state;
 
   const affectedKeys = new Set<string>();
   for (let dr = -1; dr <= 1; dr++) {
@@ -3714,6 +5332,9 @@ export function applyFireball(
   const outcomesText: string[] = [];
   let enemyKills = 0;
 
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
+
   for (const p of state.pieces) {
     if (p.uid === caster.uid) {
       nextPieces.push(consumeSpellCharge(p, 'pyromancer', 'fireball'));
@@ -3728,11 +5349,16 @@ export function applyFireball(
         continue;
       }
 
-      const roll = rollD20();
+      const bonus =
+        getBannerD20Modifier(state, p) +
+        (hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) ? 2 : 0) +
+        (isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c) ? 2 : 0);
+      const roll = rollD20() + bonus;
+      const wardSuppressed = isInInquisitorAura(state.pieces, p.r, p.c, state.hills, state.fortifications);
       if (roll >= FIREBALL_DC) {
         nextPieces.push(p);
         outcomesText.push(`${pName} (d20:${roll} ≥ ${FIREBALL_DC} → ухилився)`);
-      } else if ((p.wardsLeft ?? 0) > 0) {
+      } else if ((p.wardsLeft ?? 0) > 0 && !wardSuppressed) {
         const wSq = findWardRetreatSquare(grid, nextBarMap, p);
         if (wSq && !occupiedKeys.has(`${wSq.r},${wSq.c}`)) {
           occupiedKeys.delete(`${p.r},${p.c}`);
@@ -3742,6 +5368,9 @@ export function applyFireball(
         } else {
           occupiedKeys.delete(`${p.r},${p.c}`);
           if (!p.isSummon) nextCaptured.push({ ...p });
+          const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
           if (p.side === 'enemy') enemyKills++;
           outcomesText.push(`${pName} (d20:${roll} < ${FIREBALL_DC} → згорів!)`);
         }
@@ -3752,6 +5381,9 @@ export function applyFireball(
       } else {
         occupiedKeys.delete(`${p.r},${p.c}`);
         if (!p.isSummon) nextCaptured.push({ ...p });
+        const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+        nextDroppedBanners = dropRes.banners;
+        nextSeq = dropRes.nextSeq;
         if (p.side === 'enemy') enemyKills++;
         outcomesText.push(`${pName} (d20:${roll} < ${FIREBALL_DC} → згорів!)`);
       }
@@ -3784,8 +5416,10 @@ export function applyFireball(
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     barricades: nextBarricades,
     traps: nextTraps,
     webZones: tickWebZonesOnTurnEnd(nextWebZones),
@@ -3838,6 +5472,9 @@ export function applyThunderwave(
   const outcomesText: string[] = [];
   let enemyKills = 0;
 
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
+
   for (const p of state.pieces) {
     if (p.uid === caster.uid) {
       nextPieces.push(consumeSpellCharge(p, 'storm_mage', 'thunderwave'));
@@ -3852,7 +5489,21 @@ export function applyThunderwave(
         continue;
       }
 
-      const roll = rollD20();
+      if (
+        hasActiveBannerKnockbackImmunity(state, p) ||
+        hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) ||
+        isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c)
+      ) {
+        nextPieces.push(p);
+        outcomesText.push(`${pName} (непохитний стрій)`);
+        continue;
+      }
+
+      const bonus =
+        getBannerD20Modifier(state, p) +
+        (hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) ? 2 : 0) +
+        (isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c) ? 2 : 0);
+      const roll = rollD20() + bonus;
       if (roll >= THUNDERWAVE_DC) {
         nextPieces.push(p);
         outcomesText.push(`${pName} (d20:${roll} ≥ ${THUNDERWAVE_DC} → встояв)`);
@@ -3865,9 +5516,10 @@ export function applyThunderwave(
       const c1 = p.c + dc;
       const key1 = `${r1},${c1}`;
       const blockedStep1 = !inBounds(r1, c1) || occupiedKeys.has(key1) || barricadeMap.has(key1);
+      const wardSuppressed = isInInquisitorAura(state.pieces, p.r, p.c, state.hills, state.fortifications);
 
       if (blockedStep1) {
-        if ((p.wardsLeft ?? 0) > 0) {
+        if ((p.wardsLeft ?? 0) > 0 && !wardSuppressed) {
           const wSq = findWardRetreatSquare(grid, barricadeMap, p);
           if (wSq && !occupiedKeys.has(`${wSq.r},${wSq.c}`)) {
             occupiedKeys.delete(`${p.r},${p.c}`);
@@ -3877,6 +5529,9 @@ export function applyThunderwave(
           } else {
             occupiedKeys.delete(`${p.r},${p.c}`);
             if (!p.isSummon) nextCaptured.push({ ...p });
+            const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+            nextDroppedBanners = dropRes.banners;
+            nextSeq = dropRes.nextSeq;
             if (p.side === 'enemy') enemyKills++;
             outcomesText.push(`${pName} (d20:${roll} < ${THUNDERWAVE_DC} → розбився об перешкоду!)`);
           }
@@ -3887,6 +5542,9 @@ export function applyThunderwave(
         } else {
           occupiedKeys.delete(`${p.r},${p.c}`);
           if (!p.isSummon) nextCaptured.push({ ...p });
+          const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
           if (p.side === 'enemy') enemyKills++;
           outcomesText.push(`${pName} (d20:${roll} < ${THUNDERWAVE_DC} → розбився об перешкоду!)`);
         }
@@ -3931,8 +5589,10 @@ export function applyThunderwave(
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: { from: { r: caster.r, c: caster.c }, to: targets[0], kind: 'spell' },
     inCheck: null,
@@ -3956,8 +5616,9 @@ export function getWebCastTargets(state: BattleState, casterUid: string): Coord[
 
   const existingCenters = new Set((state.webZones ?? []).map((w) => `${w.r},${w.c}`));
   const squares: Coord[] = [];
-  for (let cr = Math.max(0, caster.r - 3); cr <= Math.min(BOARD_ROWS - 1, caster.r + 3); cr++) {
-    for (let cc = Math.max(0, caster.c - 3); cc <= Math.min(BOARD_COLS - 1, caster.c + 3); cc++) {
+  const webRange = 3 + getHillRangeBonus(caster, state.hills);
+  for (let cr = Math.max(0, caster.r - webRange); cr <= Math.min(BOARD_ROWS - 1, caster.r + webRange); cr++) {
+    for (let cc = Math.max(0, caster.c - webRange); cc <= Math.min(BOARD_COLS - 1, caster.c + webRange); cc++) {
       if (existingCenters.has(`${cr},${cc}`)) continue;
       squares.push({ r: cr, c: cc });
     }
@@ -3974,7 +5635,8 @@ export function applyWebSpell(
   const caster = state.pieces.find((p) => p.uid === casterUid);
   if (!caster || !canCastSpellKind(caster, 'druid', 'web_spell')) return state;
   const dist = Math.max(Math.abs(center.r - caster.r), Math.abs(center.c - caster.c));
-  if (dist > 3 || !inBounds(center.r, center.c)) return state;
+  const webRange = 3 + getHillRangeBonus(caster, state.hills);
+  if (dist > webRange || !inBounds(center.r, center.c)) return state;
 
   const nextSeq = state.nextSummonSeq;
   const newWeb: BattleWebZone = {
@@ -4057,8 +5719,10 @@ export function getDispelTargets(state: BattleState, casterUid: string): Coord[]
   const slowMap = buildSlowMap(state.slowZones);
   const targets: Coord[] = [];
 
-  for (let r = Math.max(0, caster.r - 4); r <= Math.min(BOARD_ROWS - 1, caster.r + 4); r++) {
-    for (let c = Math.max(0, caster.c - 4); c <= Math.min(BOARD_COLS - 1, caster.c + 4); c++) {
+  const dispelRange = 4 + getHillRangeBonus(caster, state.hills);
+
+  for (let r = Math.max(0, caster.r - dispelRange); r <= Math.min(BOARD_ROWS - 1, caster.r + dispelRange); r++) {
+    for (let c = Math.max(0, caster.c - dispelRange); c <= Math.min(BOARD_COLS - 1, caster.c + dispelRange); c++) {
       const key = `${r},${c}`;
       const occ = grid[r][c];
       const hasPieceEffect =
@@ -4086,7 +5750,7 @@ export function getDispelTargets(state: BattleState, casterUid: string): Coord[]
         const remSlows = (state.slowZones ?? []).filter(
           (s) => Math.abs(s.r - r) > 1 || Math.abs(s.c - c) > 1
         );
-        if (isKingInCheck(grid, state.pieces, caster.side, remBars, remWebs, remSlows)) continue;
+        if (isKingInCheck(grid, state.pieces, caster.side, remBars, remWebs, remSlows, state.rivers, state.bridges, state.fortifications)) continue;
       }
 
       targets.push({ r, c });
@@ -4104,7 +5768,8 @@ export function applyDispelMagic(
   const caster = state.pieces.find((p) => p.uid === casterUid);
   if (!caster || !canCastSpellKind(caster, 'spellbreaker', 'dispel_magic')) return state;
   const dist = Math.max(Math.abs(targetCoord.r - caster.r), Math.abs(targetCoord.c - caster.c));
-  if (dist > 4 || !inBounds(targetCoord.r, targetCoord.c)) return state;
+  const dispelRange = 4 + getHillRangeBonus(caster, state.hills);
+  if (dist > dispelRange || !inBounds(targetCoord.r, targetCoord.c)) return state;
 
   const enemy = oppositeSide(caster.side);
   const nextBarricades = (state.barricades ?? []).filter(
@@ -4586,8 +6251,9 @@ export function getSlowCastTargets(state: BattleState, casterUid: string): Coord
 
   const existingCenters = new Set((state.slowZones ?? []).map((s) => `${s.r},${s.c}`));
   const squares: Coord[] = [];
-  for (let cr = Math.max(0, caster.r - 4); cr <= Math.min(BOARD_ROWS - 1, caster.r + 4); cr++) {
-    for (let cc = Math.max(0, caster.c - 4); cc <= Math.min(BOARD_COLS - 1, caster.c + 4); cc++) {
+  const slowRange = 4 + getHillRangeBonus(caster, state.hills);
+  for (let cr = Math.max(0, caster.r - slowRange); cr <= Math.min(BOARD_ROWS - 1, caster.r + slowRange); cr++) {
+    for (let cc = Math.max(0, caster.c - slowRange); cc <= Math.min(BOARD_COLS - 1, caster.c + slowRange); cc++) {
       if (existingCenters.has(`${cr},${cc}`)) continue;
       squares.push({ r: cr, c: cc });
     }
@@ -4604,7 +6270,8 @@ export function applySlowSpell(
   const caster = state.pieces.find((p) => p.uid === casterUid);
   if (!caster || !canCastSlow(caster)) return state;
   const dist = Math.max(Math.abs(center.r - caster.r), Math.abs(center.c - caster.c));
-  if (dist > 4 || !inBounds(center.r, center.c)) return state;
+  const slowRange = 4 + getHillRangeBonus(caster, state.hills);
+  if (dist > slowRange || !inBounds(center.r, center.c)) return state;
 
   const nextSeq = state.nextSummonSeq;
   const newSlow: BattleSlowZone = {
@@ -4677,13 +6344,14 @@ export function getChainLightningTargets(state: BattleState, casterUid: string):
   if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones)) return [];
 
   const enemy = oppositeSide(caster.side);
+  const chainRange = 4 + getHillRangeBonus(caster, state.hills);
   return state.pieces
     .filter(
       (p) =>
         p.side === enemy &&
         !p.isLeader &&
         (p.invisibleTurns ?? 0) === 0 &&
-        Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) <= 4
+        Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) <= chainRange
     )
     .map((p) => ({ r: p.r, c: p.c }));
 }
@@ -4704,7 +6372,8 @@ export function applyChainLightning(
       (p.invisibleTurns ?? 0) === 0
   );
   if (!caster || !first || !canCastChainLightning(caster)) return state;
-  if (Math.max(Math.abs(first.r - caster.r), Math.abs(first.c - caster.c)) > 4) return state;
+  const chainRange = 4 + getHillRangeBonus(caster, state.hills);
+  if (Math.max(Math.abs(first.r - caster.r), Math.abs(first.c - caster.c)) > chainRange) return state;
 
   const enemy = oppositeSide(caster.side);
   const chain: BattlePiece[] = [first];
@@ -4733,6 +6402,8 @@ export function applyChainLightning(
   const nextCaptured = [...state.captured];
   const nextPieces: BattlePiece[] = [];
   const outcomesText: string[] = [];
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
   let enemyKills = 0;
 
   const dcByUid = new Map<string, number>();
@@ -4764,11 +6435,16 @@ export function applyChainLightning(
         outcomesText.push(`${pName} (Дзеркало d20:${mirrorRes.roll})`);
         continue;
       }
-      const roll = rollD20();
+      const defD20Bonus =
+        getBannerD20Modifier(state, p) +
+        (hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) ? 2 : 0) +
+        (isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c) ? 2 : 0);
+      const roll = Math.max(1, Math.min(20, rollD20() + defD20Bonus));
+      const wardSuppressed = isInInquisitorAura(state.pieces, p.r, p.c, state.hills, state.fortifications);
       if (roll >= dc) {
         nextPieces.push(p);
         outcomesText.push(`${pName} (d20:${roll} ≥ ${dc} → ухилився)`);
-      } else if ((p.wardsLeft ?? 0) > 0) {
+      } else if ((p.wardsLeft ?? 0) > 0 && !wardSuppressed) {
         const wSq = findWardRetreatSquare(grid, barricadeMap, p);
         if (wSq && !occupiedKeys.has(`${wSq.r},${wSq.c}`)) {
           occupiedKeys.delete(`${p.r},${p.c}`);
@@ -4778,6 +6454,9 @@ export function applyChainLightning(
         } else {
           occupiedKeys.delete(`${p.r},${p.c}`);
           if (!p.isSummon) nextCaptured.push({ ...p });
+          const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
           enemyKills++;
           outcomesText.push(`${pName} (d20:${roll} < ${dc} → знищено!)`);
         }
@@ -4788,6 +6467,9 @@ export function applyChainLightning(
       } else {
         occupiedKeys.delete(`${p.r},${p.c}`);
         if (!p.isSummon) nextCaptured.push({ ...p });
+        const dropRes = handleCaptureBannerDrop(p, { r: p.r, c: p.c }, nextDroppedBanners, nextSeq);
+        nextDroppedBanners = dropRes.banners;
+        nextSeq = dropRes.nextSeq;
         enemyKills++;
         outcomesText.push(`${pName} (d20:${roll} < ${dc} → знищено!)`);
       }
@@ -4811,21 +6493,24 @@ export function applyChainLightning(
     if (nextLog.length > 80) nextLog.length = 80;
   }
 
+  const clearedMortars = clearUnmovedMortarBrace(nextPieces, state.turn);
   const nextSide = oppositeSide(state.turn);
   const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
   const nextState: BattleState = {
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearedMortars, state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: { from: { r: caster.r, c: caster.c }, to: targetCoord, kind: 'spell' },
     inCheck: null,
     log: nextLog,
     nextLogId,
     enemyCapturedCount: state.enemyCapturedCount + enemyKills,
-    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(clearedMortars, state.turn),
     webZones: tickWebZonesOnTurnEnd(state.webZones),
     halfMoveClock: enemyKills > 0 ? 0 : state.halfMoveClock + 1,
   };
@@ -4841,13 +6526,14 @@ export function getAcidArrowTargets(state: BattleState, casterUid: string): Coor
   if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones)) return [];
 
   const enemy = oppositeSide(caster.side);
+  const acidRange = 4 + getHillRangeBonus(caster, state.hills);
   return state.pieces
     .filter(
       (p) =>
         p.side === enemy &&
         !p.isLeader &&
         (p.invisibleTurns ?? 0) === 0 &&
-        Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) <= 4
+        Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) <= acidRange
     )
     .map((p) => ({ r: p.r, c: p.c }));
 }
@@ -4868,7 +6554,8 @@ export function applyAcidArrow(
       (p.invisibleTurns ?? 0) === 0
   );
   if (!caster || !target || !canCastSpellKind(caster, 'alchemist', 'acid_arrow')) return state;
-  if (Math.max(Math.abs(target.r - caster.r), Math.abs(target.c - caster.c)) > 4) return state;
+  const acidRange = 4 + getHillRangeBonus(caster, state.hills);
+  if (Math.max(Math.abs(target.r - caster.r), Math.abs(target.c - caster.c)) > acidRange) return state;
 
   const shieldRoll = target.type === 'shieldbearer' ? rollD20() : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
@@ -4880,7 +6567,13 @@ export function applyAcidArrow(
       : { blocked: false, roll: null };
   const mirrorBlocked = mirrorRes.blocked;
   const mirrorRoll = mirrorRes.roll;
-  const roll = shieldBlocked || sanctuaryBlocked || mirrorBlocked ? null : rollD20();
+  const defD20Bonus =
+    getBannerD20Modifier(state, target) +
+    (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
+  const roll =
+    shieldBlocked || sanctuaryBlocked || mirrorBlocked
+      ? null
+      : Math.max(1, Math.min(20, rollD20() + defD20Bonus));
   const immediateFail = roll !== null && roll < ACID_ARROW_DC;
 
   let didStripWard = false;
@@ -4906,6 +6599,8 @@ export function applyAcidArrow(
 
   const nextCaptured = [...state.captured];
   const nextPieces: BattlePiece[] = [];
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
   for (const p of state.pieces) {
     if (p.uid === caster.uid) {
       nextPieces.push(consumeSpellCharge(p, 'alchemist', 'acid_arrow'));
@@ -4914,6 +6609,9 @@ export function applyAcidArrow(
         nextPieces.push(consumeMirrorImage(p));
       } else if (didKill) {
         if (!p.isSummon) nextCaptured.push({ ...p });
+        const dropRes = handleCaptureBannerDrop(p, targetCoord, nextDroppedBanners, nextSeq);
+        nextDroppedBanners = dropRes.banners;
+        nextSeq = dropRes.nextSeq;
       } else if (didStripWard) {
         nextPieces.push({
           ...p,
@@ -4968,21 +6666,24 @@ export function applyAcidArrow(
     if (nextLog.length > 80) nextLog.length = 80;
   }
 
+  const clearedMortars = clearUnmovedMortarBrace(nextPieces, state.turn);
   const nextSide = oppositeSide(state.turn);
   const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
   const nextState: BattleState = {
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearedMortars, state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: { from: { r: caster.r, c: caster.c }, to: targetCoord, kind: 'spell' },
     inCheck: null,
     log: nextLog,
     nextLogId,
     enemyCapturedCount: state.enemyCapturedCount + (didKill && target.side === 'enemy' ? 1 : 0),
-    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(clearedMortars, state.turn),
     webZones: tickWebZonesOnTurnEnd(state.webZones),
     halfMoveClock: didKill ? 0 : state.halfMoveClock + 1,
   };
@@ -5149,7 +6850,13 @@ export function applyVampiricTouch(
       : { blocked: false, roll: null };
   const mirrorBlocked = mirrorRes.blocked;
   const mirrorRoll = mirrorRes.roll;
-  const roll = shieldBlocked || sanctuaryBlocked || mirrorBlocked ? null : rollD20();
+  const defD20Bonus =
+    getBannerD20Modifier(state, target) +
+    (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
+  const roll =
+    shieldBlocked || sanctuaryBlocked || mirrorBlocked
+      ? null
+      : Math.max(1, Math.min(20, rollD20() + defD20Bonus));
   const drained = roll !== null && roll < VAMPIRIC_DC;
 
   let didKill = false;
@@ -5165,6 +6872,8 @@ export function applyVampiricTouch(
 
   const nextCaptured = [...state.captured];
   const nextPieces: BattlePiece[] = [];
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
   for (const p of state.pieces) {
     if (p.uid === caster.uid) {
       let updated = consumeVampiricTouch(p);
@@ -5183,6 +6892,9 @@ export function applyVampiricTouch(
         nextPieces.push(consumeMirrorImage(p));
       } else if (didKill) {
         if (!p.isSummon) nextCaptured.push({ ...p });
+        const dropRes = handleCaptureBannerDrop(p, targetCoord, nextDroppedBanners, nextSeq);
+        nextDroppedBanners = dropRes.banners;
+        nextSeq = dropRes.nextSeq;
       } else if (didStripWard) {
         nextPieces.push({ ...p, wardsLeft: Math.max(0, (p.wardsLeft ?? 0) - 1) || undefined });
       } else if (didCrackArmor) {
@@ -5225,21 +6937,24 @@ export function applyVampiricTouch(
     if (nextLog.length > 80) nextLog.length = 80;
   }
 
+  const clearedMortars = clearUnmovedMortarBrace(nextPieces, state.turn);
   const nextSide = oppositeSide(state.turn);
   const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
   const nextState: BattleState = {
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearedMortars, state.turn, nextSide),
     captured: nextCaptured,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: null,
     lastMove: { from: { r: caster.r, c: caster.c }, to: targetCoord, kind: 'spell' },
     inCheck: null,
     log: nextLog,
     nextLogId,
     enemyCapturedCount: state.enemyCapturedCount + (didKill && target.side === 'enemy' ? 1 : 0),
-    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(clearedMortars, state.turn),
     webZones: tickWebZonesOnTurnEnd(state.webZones),
     halfMoveClock: didKill ? 0 : state.halfMoveClock + 1,
   };
@@ -5356,7 +7071,10 @@ export function applyBanishment(
   if (!caster || !target || !canCastBanishment(caster)) return state;
   if (Math.max(Math.abs(target.r - caster.r), Math.abs(target.c - caster.c)) > 4) return state;
 
-  const roll = rollD20();
+  const defD20Bonus =
+    getBannerD20Modifier(state, target) +
+    (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
+  const roll = Math.max(1, Math.min(20, rollD20() + defD20Bonus));
   const banished = roll < BANISHMENT_DC;
   const nextBanished: BattleBanishedPiece[] = [...(state.banishedPieces ?? [])];
   const nextPieces: BattlePiece[] = [];
@@ -5391,20 +7109,21 @@ export function applyBanishment(
     if (nextLog.length > 80) nextLog.length = 80;
   }
 
+  const clearedMortars = clearUnmovedMortarBrace(nextPieces, state.turn);
   const nextSide = oppositeSide(state.turn);
   const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
   const nextState: BattleState = {
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(nextPieces, state.turn, nextSide),
+    pieces: tickStatusesOnTurnEnd(clearedMortars, state.turn, nextSide),
     banishedPieces: nextBanished,
     enPassant: null,
     lastMove: { from: { r: caster.r, c: caster.c }, to: targetCoord, kind: 'spell' },
     inCheck: null,
     log: nextLog,
     nextLogId,
-    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(clearedMortars, state.turn),
     webZones: tickWebZonesOnTurnEnd(state.webZones),
     halfMoveClock: state.halfMoveClock + 1,
   };
@@ -5568,6 +7287,31 @@ function completeTurnState(
     nextState.nextLogId = nextLogId;
   }
 
+  // Clear mortarMovedLastTurn for unmoved mortars when a non-move action ended the turn
+  if (nextState.lastMove && nextState.lastMove.kind !== 'move' && nextState.lastMove.kind !== 'retreat' && nextState.lastMove.kind !== 'capture' && nextState.lastMove.kind !== 'trap') {
+    nextState.pieces = clearUnmovedMortarBrace(nextState.pieces, endingSide);
+  }
+
+  // Inquisitor Anti-Magic Aura («Зона чистого заліза»): reveals invisibility & dispels mirror images
+  const inqRes = applyInquisitorAuraSuppress(
+    nextState.pieces,
+    nextState.hills,
+    nextState.fortifications
+  );
+  nextState.pieces = inqRes.pieces;
+  if (recordLog && inqRes.suppressedLabels.length > 0) {
+    const nextLog = [...nextState.log];
+    nextLog.unshift({
+      id: nextState.nextLogId++,
+      turn: nextState.turnNumber,
+      side: 'system',
+      text: `Аура Інквізитора «Зона чистого заліза» розкриває та розсіює чари: ${inqRes.suppressedLabels.join(', ')}.`,
+      tone: 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+    nextState.log = nextLog;
+  }
+
   if (recordLog) {
     return finalizeTurnOutcome(nextState);
   }
@@ -5578,7 +7322,10 @@ function completeTurnState(
     nextState.turn,
     nextState.barricades,
     nextState.webZones,
-    nextState.slowZones
+    nextState.slowZones,
+    nextState.rivers,
+    nextState.bridges,
+    nextState.fortifications
   )
     ? nextState.turn
     : null;
@@ -5625,6 +7372,9 @@ function hasAnySpecialBattleAction(state: BattleState, side: Side): boolean {
     if (canCastMirrorImage(p) && getMirrorImageTargets(state, p.uid).length > 0) return true;
     if (canCastBanishment(p) && getBanishmentTargets(state, p.uid).length > 0) return true;
 
+    if (p.type === 'mortar' && getMortarShellTargets(state, p.uid).length > 0) return true;
+    if (p.type === 'hornblower' && canToggleHornRhythm(state, p.uid)) return true;
+
     const activeKinds: SpecialAbilityKind[] = [];
     if (kind && p.specialChargesLeft > 0) activeKinds.push(kind);
     if (p.bonusSpell && (p.bonusSpellChargesLeft ?? 0) > 0) activeKinds.push(p.bonusSpell);
@@ -5642,6 +7392,12 @@ function hasAnySpecialBattleAction(state: BattleState, side: Side): boolean {
       if (ak === 'magic_arrow' && getMagicArrowTargets(state, p.uid).length > 0) return true;
       if (ak === 'place_trap' && getTrapSquares(state, p.uid).length > 0) return true;
       if (ak === 'build_barricade' && getBarricadeSquares(state, p.uid).length > 0) return true;
+      if (ak === 'engineer_ops') {
+        if (getEngineerBuildFortCoord(state, p.uid)) return true;
+        if (getEngineerBridgeSquares(state, p.uid).length > 0) return true;
+        if (getEngineerDemolishTargets(state, p.uid).length > 0) return true;
+        if (getEngineerReloadTargets(state, p.uid).length > 0) return true;
+      }
       if (ak === 'cast_ward' && getWardTargets(state, p.uid).length > 0) return true;
       if (ak === 'sanctuary' && getSanctuaryTargets(state, p.uid).length > 0) return true;
       if (ak === 'command_retreat' && getCommandRetreatTargets(state, p.uid).length > 0) return true;
@@ -5659,7 +7415,17 @@ function hasAnySpecialBattleAction(state: BattleState, side: Side): boolean {
 
 function finalizeTurnOutcome(next: BattleState): BattleState {
   const grid = buildBoardGrid(next.pieces);
-  const check = isKingInCheck(grid, next.pieces, next.turn, next.barricades, next.webZones, next.slowZones);
+  const check = isKingInCheck(
+    grid,
+    next.pieces,
+    next.turn,
+    next.barricades,
+    next.webZones,
+    next.slowZones,
+    next.rivers,
+    next.bridges,
+    next.fortifications
+  );
   next.inCheck = check ? next.turn : null;
 
   const legalMoves = generateAllLegalMoves(next, next.turn, false);
@@ -5745,7 +7511,25 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
   const didCastle = Boolean(move.castleSide);
   const didDestroyBarricade = Boolean(move.destroyBarricadeId);
 
-  if (target) {
+  const isRamCharge =
+    mover.type === 'battering_ram' &&
+    Math.max(Math.abs(move.to.r - move.from.r), Math.abs(move.to.c - move.from.c)) >= 2;
+  const canCrushFort = mover.type === 'siege_golem' || mover.type === 'battering_ram';
+
+  const fortAtDest = (state.fortifications ?? []).find(
+    (f) => f.r === move.to.r && f.c === move.to.c && f.side !== mover.side
+  );
+  const nextFortifications = fortAtDest
+    ? (state.fortifications ?? []).filter((f) => f.id !== fortAtDest.id)
+    : state.fortifications ?? [];
+  const didFortBlock = Boolean(target && fortAtDest && !canCrushFort);
+  const didCrushFort = Boolean(fortAtDest && (!target || canCrushFort));
+
+  let ramDamageHits = 1;
+  let ramShoveDest: Coord | null = null;
+  let ramShoveResult: 'none' | 'pushed' | 'crushed' | 'drowned' | 'blocked_immune' = 'none';
+
+  if (target && !didFortBlock) {
     if (recordLog && (target.sanctuaryTurns ?? 0) > 0) {
       sanctuaryRoll = rollD20();
       if (sanctuaryRoll < SANCTUARY_DC) {
@@ -5760,18 +7544,58 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
       }
     }
     if (!didSanctuaryBlock && !didMirrorBlock) {
-      if ((target.wardsLeft ?? 0) > 0) {
-        retreatCoord = findWardRetreatSquare(grid, barricadeMap, target, move.from, move.to);
-        if (retreatCoord) {
-          didRetreat = true;
-          usedWardRetreat = true;
+      const targetWardSuppressed = isInInquisitorAura(
+        state.pieces,
+        target.r,
+        target.c,
+        state.hills,
+        state.fortifications
+      );
+      if (mover.type !== 'executioner' && !isRamCharge) {
+        if ((target.wardsLeft ?? 0) > 0 && !targetWardSuppressed) {
+          retreatCoord = findWardRetreatSquare(grid, barricadeMap, target, move.from, move.to);
+          if (retreatCoord) {
+            didRetreat = true;
+            usedWardRetreat = true;
+          }
+        } else if (target.retreatsLeft > 0) {
+          retreatCoord = findShieldRetreatSquare(grid, barricadeMap, target, move.from, move.to);
+          if (retreatCoord) didRetreat = true;
         }
-      } else if (target.retreatsLeft > 0) {
-        retreatCoord = findShieldRetreatSquare(grid, barricadeMap, target, move.from, move.to);
-        if (retreatCoord) didRetreat = true;
       }
-      if (!didRetreat && (target.hitsLeft ?? 1) > 1) {
-        didDamageArmor = true;
+      if (!didRetreat) {
+        const dmg = isRamCharge ? 2 : 1;
+        ramDamageHits = dmg;
+        if ((target.hitsLeft ?? 1) > dmg) {
+          didDamageArmor = true;
+          if (isRamCharge) {
+            const knockbackImmune =
+              target.isLeader ||
+              isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c) ||
+              hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ||
+              hasActiveBannerKnockbackImmunity(state, target);
+            if (knockbackImmune) {
+              ramShoveResult = 'blocked_immune';
+            } else {
+              const sDr = Math.sign(move.to.r - move.from.r);
+              const sDc = Math.sign(move.to.c - move.from.c);
+              const sr = target.r + sDr;
+              const sc = target.c + sDc;
+              const riverSet = buildRiverSet(state.rivers);
+              const bridgeSet = buildBridgeSet(state.bridges);
+              if (!inBounds(sr, sc) || grid[sr][sc] !== null || barricadeMap.has(`${sr},${sc}`)) {
+                ramShoveResult = 'crushed';
+                didDamageArmor = false;
+              } else if (riverSet.has(`${sr},${sc}`) && !bridgeSet.has(`${sr},${sc}`) && target.type !== 'griffon') {
+                ramShoveResult = 'drowned';
+                didDamageArmor = false;
+              } else {
+                ramShoveResult = 'pushed';
+                ramShoveDest = { r: sr, c: sc };
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -5782,7 +7606,14 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
 
   let nextTraps = state.traps ?? [];
   let triggeredTrap: BattleTrap | null = null;
-  if (recordLog && !didSanctuaryBlock && !didMirrorBlock && !didDamageArmor && (mover.invisibleTurns ?? 0) === 0) {
+  if (
+    recordLog &&
+    !didFortBlock &&
+    !didSanctuaryBlock &&
+    !didMirrorBlock &&
+    (!didDamageArmor || ramShoveResult === 'pushed') &&
+    (mover.invisibleTurns ?? 0) === 0
+  ) {
     const found = nextTraps.find(
       (t) => t.r === move.to.r && t.c === move.to.c && t.side !== mover.side
     );
@@ -5792,7 +7623,11 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
     }
   }
 
-  const strikeBlocked = didSanctuaryBlock || didMirrorBlock || didDamageArmor;
+  const strikeBlocked =
+    didFortBlock ||
+    didSanctuaryBlock ||
+    didMirrorBlock ||
+    (didDamageArmor && ramShoveResult !== 'pushed');
   const doesCaravaneerDepart =
     !strikeBlocked && mover.type === 'caravaneer' && move.to.r === promotionRow(mover.side);
   const doesMerchantDepart =
@@ -5833,18 +7668,22 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
   const nextCaptured = [...state.captured];
   const nextDeparted = [...(state.departedUnits ?? [])];
   const nextPieces: BattlePiece[] = [];
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  let nextSeq = state.nextSummonSeq;
   let promotedTo: PieceType | undefined;
 
   let trapEffect: 'captured' | 'ward_retreat' | 'armor_hit' | 'leader_escaped' | null = null;
   let trapWardCoord: Coord | null = null;
   let webSnareRoll: number | null = null;
+  let bannerEvent: 'picked_up' | 'destroyed' | null = null;
+  let hornDashFatigued = false;
 
   const isHasteSecondMove = state.activeHastedUid === mover.uid;
 
   for (const p of state.pieces) {
     if (p.uid === mover.uid) {
       const lethargyStun = isHasteSecondMove ? Math.max(p.stunnedTurns ?? 0, 2) : p.stunnedTurns;
-      if (didSanctuaryBlock || didMirrorBlock || didDamageArmor) {
+      if (strikeBlocked) {
         nextPieces.push({
           ...p,
           hasMoved: true,
@@ -5892,6 +7731,9 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
           trapEffect = 'captured';
           didCapture = true;
           if (!p.isSummon) nextCaptured.push({ ...p });
+          const dropRes = handleCaptureBannerDrop(p, move.to, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
           continue;
         } else if ((p.hitsLeft ?? 1) > 1) {
           trapEffect = 'armor_hit';
@@ -5909,6 +7751,9 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
           trapEffect = 'captured';
           didCapture = true;
           if (!p.isSummon) nextCaptured.push({ ...p });
+          const dropRes = handleCaptureBannerDrop(p, move.to, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
           continue;
         }
       }
@@ -5921,6 +7766,29 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         reversed: didReverse ? true : p.reversed,
         stunnedTurns: lethargyStun,
       };
+      if (updated.type === 'mortar') {
+        const landedOnVantage =
+          isPieceOnHill(updated, state.hills) ||
+          nextFortifications.some(
+            (f) => f.r === updated.r && f.c === updated.c && f.side === updated.side
+          );
+        updated.mortarMovedLastTurn = !landedOnVantage;
+      }
+
+      const bannerAtDest = nextDroppedBanners.find(
+        (b) => b.r === updated.r && b.c === updated.c
+      );
+      if (bannerAtDest) {
+        if (bannerAtDest.side === updated.side && !updated.isLeader && updated.type !== 'banner_bearer' && !updated.hasBanner) {
+          updated.hasBanner = true;
+          nextDroppedBanners = nextDroppedBanners.filter((b) => b.id !== bannerAtDest.id);
+          bannerEvent = 'picked_up';
+        } else if (bannerAtDest.side !== updated.side) {
+          nextDroppedBanners = nextDroppedBanners.filter((b) => b.id !== bannerAtDest.id);
+          bannerEvent = 'destroyed';
+        }
+      }
+
       if (needsPromotion(p, move.to.r)) {
         const promo = move.promotion ?? 'queen';
         const pDef = PIECE_DEFS[promo];
@@ -5972,9 +7840,20 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         }
       }
 
+      if (
+        move.isHornDash &&
+        !target &&
+        !didDestroyBarricade &&
+        !didCrushFort &&
+        bannerEvent !== 'destroyed'
+      ) {
+        updated.fatiguedTurns = Math.max(updated.fatiguedTurns ?? 0, 2);
+        hornDashFatigued = true;
+      }
+
       nextPieces.push(updated);
     } else if (target && p.uid === target.uid) {
-      if (didSanctuaryBlock) {
+      if (didFortBlock || didSanctuaryBlock) {
         nextPieces.push(p);
       } else if (didMirrorBlock) {
         nextPieces.push(consumeMirrorImage(p));
@@ -5988,7 +7867,17 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
           retreatsLeft: !usedWardRetreat ? Math.max(0, p.retreatsLeft - 1) : p.retreatsLeft,
         });
       } else if (didDamageArmor) {
-        nextPieces.push({ ...p, hitsLeft: (p.hitsLeft ?? 1) - 1 });
+        if (ramShoveResult === 'pushed' && ramShoveDest) {
+          nextPieces.push({
+            ...p,
+            r: ramShoveDest.r,
+            c: ramShoveDest.c,
+            hasMoved: true,
+            hitsLeft: Math.max(1, (p.hitsLeft ?? 1) - ramDamageHits),
+          });
+        } else {
+          nextPieces.push({ ...p, hitsLeft: Math.max(1, (p.hitsLeft ?? 1) - ramDamageHits) });
+        }
       } else {
         didCapture = true;
         didMoverCaptureTarget = true;
@@ -5996,6 +7885,9 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         if (!p.isSummon) {
           nextCaptured.push({ ...p });
         }
+        const dropRes = handleCaptureBannerDrop(p, move.to, nextDroppedBanners, nextSeq);
+        nextDroppedBanners = dropRes.banners;
+        nextSeq = dropRes.nextSeq;
       }
     } else if (move.castleSide && p.side === mover.side && p.type === 'rook' && p.r === mover.r) {
       if (move.castleSide === 'kingside' && p.c === BOARD_COLS - 1) nextPieces.push({ ...p, c: 6, hasMoved: true });
@@ -6008,9 +7900,7 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
 
   let nextEnPassant = null;
   if (
-    !didSanctuaryBlock &&
-    !didMirrorBlock &&
-    !didDamageArmor &&
+    !strikeBlocked &&
     !triggeredTrap &&
     isFrontline(mover.type) &&
     EN_PASSANT_CAPABLE.has(mover.type) &&
@@ -6048,6 +7938,15 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         text: `${actor} руйнує загородження (${fromStr} → ${toStr}).`,
         tone: 'capture',
       });
+    } else if (didFortBlock && target) {
+      const tDef = PIECE_DEFS[target.type];
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: target.side,
+        text: `${actor} штурмує ${tDef.name} (${fromStr} → ${toStr}), але редут поглинає удар і руйнується!`,
+        tone: 'special',
+      });
     } else if (didSanctuaryBlock && target && sanctuaryRoll !== null) {
       const tDef = PIECE_DEFS[target.type];
       nextLog.unshift({
@@ -6078,17 +7977,36 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
       });
     } else if (didDamageArmor && target) {
       const tDef = PIECE_DEFS[target.type];
-      const leftHits = (target.hitsLeft ?? 1) - 1;
+      const leftHits = Math.max(1, (target.hitsLeft ?? 1) - ramDamageHits);
+      const shoveNote =
+        ramShoveResult === 'pushed' && ramShoveDest
+          ? ` і відкинуто на ${formatCoord(ramShoveDest.r, ramShoveDest.c)}`
+          : ramShoveResult === 'blocked_immune'
+            ? ' (стійкість строю утримала від поштовху)'
+            : '';
       nextLog.unshift({
         id: nextLogId++,
         turn: state.turnNumber,
         side: mover.side,
-        text: `${actor} завдає удару по ${tDef.name} (${toStr}) — статуя тримає стрій (лишилось ударів: ${leftHits}).`,
+        text: `${actor} ${isRamCharge ? 'таранним розгоном ' : ''}завдає ${ramDamageHits} уд. по ${tDef.name} (${toStr})${didCrushFort ? ', проламуючи редут,' : ''} — лишилось ударів: ${leftHits}${shoveNote}.`,
         tone: 'special',
       });
     } else if (didCapture && target) {
       const tDef = PIECE_DEFS[target.type];
       const epNote = move.isEnPassant ? ' (на проході)' : '';
+      const crushNote = didCrushFort ? ' (редут розтрощено!)' : '';
+      const ramShoveKill =
+        ramShoveResult === 'drowned'
+          ? ' (скинуто в річку!)'
+          : ramShoveResult === 'crushed'
+            ? ' (розчавлено об перешкоду!)'
+            : isRamCharge
+              ? ' (таранний розгін — пробито захист!)'
+              : '';
+      const pierceNote =
+        mover.type === 'executioner' && ((target.wardsLeft ?? 0) > 0 || target.retreatsLeft > 0)
+          ? ' (пробито захист!)'
+          : '';
       const vanishNote = target.isSummon ? ' — зникає з гри' : '';
       const alchemistNote =
         didMoverCaptureTarget && mover.type === 'alchemist' && mover.side === 'player'
@@ -6098,15 +8016,45 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         id: nextLogId++,
         turn: state.turnNumber,
         side: mover.side,
-        text: `${actor} б’є ${tDef.name} (${fromStr} × ${toStr})${epNote}${vanishNote}${alchemistNote}.`,
+        text: `${actor} б’є ${tDef.name} (${fromStr} × ${toStr})${epNote}${crushNote}${ramShoveKill}${pierceNote}${vanishNote}${alchemistNote}.`,
         tone: 'capture',
       });
     } else {
+      const fortSmash = didCrushFort ? ' (зруйновано ворожий редут)' : '';
+      const hornNote = move.isHornDash ? ' (ривок під звуки рогу)' : '';
       nextLog.unshift({
         id: nextLogId++,
         turn: state.turnNumber,
         side: mover.side,
-        text: `${actor}: ${fromStr} → ${toStr}.`,
+        text: `${actor}: ${fromStr} → ${toStr}${hornNote}${fortSmash}.`,
+        tone: didCrushFort || move.isHornDash ? 'special' : 'neutral',
+      });
+    }
+
+    if (bannerEvent === 'picked_up') {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: mover.side,
+        text: `${actor} піднімає союзний стяг на ${toStr} — аура відновлена!`,
+        tone: 'special',
+      });
+    } else if (bannerEvent === 'destroyed') {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: mover.side,
+        text: `${actor} розтоптує ворожий стяг на ${toStr}${mover.side === 'player' ? ' (+20 з.)' : ''}!`,
+        tone: 'capture',
+      });
+    }
+
+    if (hornDashFatigued) {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: mover.side,
+        text: `${actor} завершує ривок атаки без бою та відчуває втому (наступний хід — до 1 кл.).`,
         tone: 'neutral',
       });
     }
@@ -6128,7 +8076,7 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
       } else if (trapEffect === 'ward_retreat' && trapWardCoord) {
         trapMsg = `Пастка на ${toStr}! Магічний захист врятував ${actor} і відвів на ${formatCoord(trapWardCoord.r, trapWardCoord.c)}.`;
       } else if (trapEffect === 'armor_hit') {
-        trapMsg = `Пастка на ${toStr} завдає удару статуї ${actor} (лишилось ударів: ${(mover.hitsLeft ?? 1) - 1})!`;
+        trapMsg = `Пастка на ${toStr} завдає удару ${actor} (лишилось ударів: ${(mover.hitsLeft ?? 1) - 1})!`;
       } else {
         trapMsg = `Пастка на ${toStr} спрацювала — ${actor} потрапляє у полон${mover.isSummon ? ' і зникає з поля' : ''}!`;
       }
@@ -6186,20 +8134,22 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
     (trapEffect === 'captured' && mover.side === 'enemy' ? 1 : 0);
 
   const resetClock =
-    didCapture || didRetreat || didDamageArmor || didDestroyBarricade || didDepart || didReverse || Boolean(triggeredTrap) || isFrontline(mover.type);
+    didCapture || didRetreat || didDamageArmor || didDestroyBarricade || didFortBlock || didCrushFort || didDepart || didReverse || Boolean(triggeredTrap) || isFrontline(mover.type);
 
   const immediateGoldAdd =
-    departGold + (didMoverCaptureTarget && mover.type === 'alchemist' && mover.side === 'player' ? 5 : 0);
+    departGold +
+    (didMoverCaptureTarget && mover.type === 'alchemist' && mover.side === 'player' ? 5 : 0) +
+    (bannerEvent === 'destroyed' && mover.side === 'player' ? 20 : 0);
 
   // Check if mover had Haste ready and can take an immediate 2nd move without giving check
   const nextEnemySide = oppositeSide(state.turn);
-  const hasteCandidate = !isHasteSecondMove && mover.hastedReady && !didSanctuaryBlock && !didMirrorBlock && !didDamageArmor && !didDepart && !didPromote && !triggeredTrap && webSnareRoll === null
+  const hasteCandidate = !isHasteSecondMove && mover.hastedReady && !strikeBlocked && !didDepart && !didPromote && !triggeredTrap && webSnareRoll === null
     ? nextPieces.find((p) => p.uid === mover.uid)
     : undefined;
 
   if (hasteCandidate) {
     const g1 = buildBoardGrid(nextPieces);
-    const enemyInCheck1 = isKingInCheck(g1, nextPieces, nextEnemySide, nextBarricades, state.webZones, state.slowZones);
+    const enemyInCheck1 = isKingInCheck(g1, nextPieces, nextEnemySide, nextBarricades, state.webZones, state.slowZones, state.rivers, state.bridges, nextFortifications);
     if (!enemyInCheck1) {
       const clearedPieces = nextPieces.map((p) =>
         p.uid === hasteCandidate.uid ? { ...p, hastedReady: undefined } : p
@@ -6213,7 +8163,10 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         captured: nextCaptured,
         traps: nextTraps,
         barricades: nextBarricades,
+        fortifications: nextFortifications,
         mines: nextMines,
+        droppedBanners: nextDroppedBanners,
+        nextSummonSeq: nextSeq,
         enPassant: nextEnPassant,
         lastMove: {
           from: move.from,
@@ -6260,8 +8213,13 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
     }
   }
 
-  const finalPieces = nextPieces.map((p) =>
+  const hastedCleared = nextPieces.map((p) =>
     p.uid === mover.uid && p.hastedReady ? { ...p, hastedReady: undefined } : p
+  );
+  const finalPieces = clearUnmovedMortarBrace(
+    hastedCleared,
+    state.turn,
+    mover.type === 'mortar' ? mover.uid : undefined
   );
 
   if (isHasteSecondMove && recordLog) {
@@ -6289,18 +8247,21 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
     captured: nextCaptured,
     traps: nextTraps,
     barricades: nextBarricades,
+    fortifications: nextFortifications,
     mines: nextMines,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
     enPassant: nextEnPassant,
     lastMove: {
       from: move.from,
-      to: didSanctuaryBlock || didMirrorBlock ? move.from : move.to,
+      to: strikeBlocked ? move.from : move.to,
       kind: triggeredTrap
         ? 'trap'
-        : didSanctuaryBlock || didMirrorBlock
+        : didFortBlock || didSanctuaryBlock || didMirrorBlock
           ? 'spell'
           : didRetreat
             ? 'retreat'
-            : didCapture || didDestroyBarricade
+            : didCapture || didDestroyBarricade || didCrushFort
               ? 'capture'
               : 'move',
     },

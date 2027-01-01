@@ -2327,9 +2327,9 @@ function hashProvinceNum(id: string): number {
 function scaleDistrictGarrison(
   base: GarrisonEntry[],
   ratio: number,
-  extraElite?: PieceType
+  extraElites: PieceType[] = []
 ): GarrisonEntry[] {
-  if (ratio >= 1 && !extraElite) {
+  if (ratio >= 1 && extraElites.length === 0) {
     return base.map((e) => ({ ...e }));
   }
 
@@ -2358,13 +2358,32 @@ function scaleDistrictGarrison(
     out.unshift({ type: 'king', count: 1 });
   }
 
-  if (extraElite) {
+  for (const extraElite of extraElites) {
     const existing = out.find((e) => e.type === extraElite);
     if (existing) existing.count += 1;
     else out.push({ type: extraElite, count: 1 });
   }
 
   return out;
+}
+
+function pickStrongholdBoss(prov: ProvinceDefinition, seedHash: number): PieceType | null {
+  if (prov.difficulty === 1 && !prov.isCapital && seedHash % 2 === 0) return null;
+  switch (prov.kingdomId) {
+    case 'karak':
+    case 'nordmark':
+      return seedHash % 4 === 0 ? 'executioner' : 'siege_golem';
+    case 'zarhad':
+    case 'velmora':
+    case 'mournia':
+      return seedHash % 4 === 0 ? 'executioner' : 'shadow_assassin';
+    case 'valdar':
+      return seedHash % 2 === 0 ? 'siege_golem' : 'executioner';
+    case 'aurelia':
+    case 'celestia':
+    default:
+      return seedHash % 3 === 0 ? 'siege_golem' : seedHash % 3 === 1 ? 'shadow_assassin' : 'executioner';
+  }
 }
 
 function clampDifficulty(n: number): 1 | 2 | 3 | 4 {
@@ -2416,6 +2435,19 @@ function buildDistrictsForProvince(prov: ProvinceDefinition, provIndex: number):
     const garrisonRatio = 0.56 + 0.44 * progress;
     const goldMultiplier = isCapitalThrone ? 0.62 : 0.26 + 0.28 * progress;
 
+    const extraElites: PieceType[] = [];
+    if (isCapitalThrone) extraElites.push('paladin');
+    if (isStronghold) {
+      const boss = pickStrongholdBoss(prov, seedHash);
+      if (boss) extraElites.push(boss);
+    } else if (tierDiff >= 2 && (seedHash + index) % 5 === 0) {
+      const pool: PieceType[] =
+        tierDiff >= 3
+          ? ['engineer', 'chariot', 'battering_ram', 'mortar', 'banner_bearer', 'hornblower']
+          : ['engineer', 'chariot', 'banner_bearer', 'hornblower', 'battering_ram'];
+      extraElites.push(pool[(seedHash + index) % pool.length]);
+    }
+
     let lore: string;
     if (isCapitalThrone) {
       lore = `Королівська цитадель столиці «${prov.name}». Після падіння цього району впаде вся провінція.`;
@@ -2441,7 +2473,7 @@ function buildDistrictsForProvince(prov: ProvinceDefinition, provIndex: number):
       garrison: scaleDistrictGarrison(
         prov.garrison,
         isStronghold ? 1 : garrisonRatio,
-        isCapitalThrone ? 'paladin' : undefined
+        extraElites
       ),
       isStronghold,
     };

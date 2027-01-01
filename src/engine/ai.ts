@@ -8,6 +8,10 @@ import {
   applyChainLightning,
   applyCommandRetreat,
   applyDispelMagic,
+  applyEngineerBuildBridge,
+  applyEngineerBuildFort,
+  applyEngineerDemolish,
+  applyEngineerReload,
   applyFireball,
   applyHaste,
   applyMagicArrow,
@@ -15,6 +19,7 @@ import {
   applyMagicStorm,
   applyMirrorImage,
   applyMistyStep,
+  applyMortarShell,
   applyMove,
   applyPlaceTrap,
   applyRevive,
@@ -25,18 +30,25 @@ import {
   applyTelepathMindControl,
   applyTelepathStun,
   applyThunderwave,
+  applyToggleHornRhythm,
   applyTransposition,
   applyVampiricTouch,
   applyWallOfStone,
   applyWebSpell,
+  canToggleHornRhythm,
   findLeader,
   generateAllLegalMoves,
   getAcidArrowTargets,
+  getAuraRadius,
   getBanishmentTargets,
   getBarricadeSquares,
   getChainLightningTargets,
   getCommandRetreatTargets,
   getDispelTargets,
+  getEngineerBridgeSquares,
+  getEngineerBuildFortCoord,
+  getEngineerDemolishTargets,
+  getEngineerReloadTargets,
   getFireballOptions,
   getHasteTargets,
   getMagicArrowTargets,
@@ -44,11 +56,13 @@ import {
   getMagicStormOptions,
   getMirrorImageTargets,
   getMistyStepSquares,
+  getMortarShellTargets,
   getNecromancerSkeletonSources,
   getRangedTargets,
   getRevivableCaptured,
   getReviveSquares,
   getSanctuaryTargets,
+  getShieldWallKeys,
   getSlowCastTargets,
   getSummonSquares,
   getTelepathInvisTargets,
@@ -83,6 +97,9 @@ export type AIAction =
   | { kind: 'bolts'; warlockUid: string; target: Coord }
   | { kind: 'trap'; trapperUid: string; target: Coord }
   | { kind: 'barricade'; builderUid: string; target: Coord }
+  | { kind: 'engineer_fort'; engineerUid: string }
+  | { kind: 'engineer_bridge'; engineerUid: string; target: Coord }
+  | { kind: 'engineer_demolish'; engineerUid: string; target: Coord }
   | { kind: 'ward'; mageUid: string; target: Coord }
   | { kind: 'telepath_mind_control'; telepathUid: string; target: Coord }
   | { kind: 'telepath_stun'; telepathUid: string; target: Coord }
@@ -102,7 +119,10 @@ export type AIAction =
   | { kind: 'wall_of_stone'; casterUid: string; center: Coord; orientation: 'h' | 'v' }
   | { kind: 'vampiric_touch'; casterUid: string; target: Coord }
   | { kind: 'mirror_image'; casterUid: string; target: Coord }
-  | { kind: 'banishment'; casterUid: string; target: Coord };
+  | { kind: 'banishment'; casterUid: string; target: Coord }
+  | { kind: 'mortar_shell'; mortarUid: string; target: Coord }
+  | { kind: 'engineer_reload'; engineerUid: string; target: Coord }
+  | { kind: 'horn_rhythm'; hornUid: string };
 
 const INF = 1_000_000;
 
@@ -115,6 +135,8 @@ export function evaluateState(state: BattleState): number {
   let score = 0;
   let enemyHeavyCount = 0;
   let playerHeavyCount = 0;
+
+  const shieldWallKeys = getShieldWallKeys(state.pieces);
 
   for (const p of state.pieces) {
     const def = PIECE_DEFS[p.type];
@@ -147,6 +169,24 @@ export function evaluateState(state: BattleState): number {
       (p.banishmentChargesLeft ?? 0) * 72;
     if ((p.stunnedTurns ?? 0) > 0) {
       val -= Math.min(240, Math.round(def.value * 0.35)) + (p.stunnedTurns ?? 0) * 18;
+    }
+    if ((p.fatiguedTurns ?? 0) > 0) {
+      val -= 18;
+    }
+    if (p.hasBanner) {
+      val += 110;
+    }
+    if (p.type === 'mortar' && p.mortarMovedLastTurn) {
+      val -= 18;
+    }
+    if (shieldWallKeys.has(`${p.r},${p.c}`)) {
+      val += 26;
+    }
+    if (
+      (p.type === 'banner_bearer' || p.type === 'hornblower' || p.type === 'inquisitor' || p.hasBanner) &&
+      getAuraRadius(p, state.hills, state.fortifications) > 2
+    ) {
+      val += 22;
     }
     if ((p.invisibleTurns ?? 0) > 0) {
       val += Math.min(180, Math.round(def.value * 0.25)) + (p.invisibleTurns ?? 0) * 14;
@@ -198,12 +238,33 @@ export function evaluateState(state: BattleState): number {
       p.type === 'dragon_horse' ||
       p.type === 'nightrider' ||
       p.type === 'mameluke' ||
+      p.type === 'griffon' ||
+      p.type === 'chariot' ||
+      p.type === 'siege_golem' ||
+      p.type === 'battering_ram' ||
+      p.type === 'executioner' ||
       p.type === 'rook' ||
       p.type === 'cannon' ||
       p.type === 'paladin'
     ) {
       if (p.side === 'enemy') enemyHeavyCount++;
       else playerHeavyCount++;
+    }
+
+    if (state.hills && state.hills.some((h) => h.r === p.r && h.c === p.c)) {
+      const isCasterOrRanged =
+        (def.rangedRange ?? 0) > 0 ||
+        p.type === 'mortar' ||
+        p.type === 'banner_bearer' ||
+        p.type === 'hornblower' ||
+        p.type === 'inquisitor' ||
+        Boolean(
+          def.specialKind &&
+            def.specialKind !== 'engineer_ops' &&
+            def.specialKind !== 'place_trap' &&
+            def.specialKind !== 'build_barricade'
+        );
+      val += isCasterOrRanged ? 24 : 12;
     }
 
     if (p.side === 'enemy') score += val;
@@ -213,11 +274,19 @@ export function evaluateState(state: BattleState): number {
   for (const b of state.barricades ?? []) {
     score += b.side === 'enemy' ? 14 : -14;
   }
+  for (const f of state.fortifications ?? []) {
+    const occ = state.pieces.find((p) => p.r === f.r && p.c === f.c && p.side === f.side);
+    const fVal = occ ? 42 : 18;
+    score += f.side === 'enemy' ? fVal : -fVal;
+  }
   for (const w of state.webZones ?? []) {
     score += w.side === 'enemy' ? 24 : -24;
   }
   for (const sz of state.slowZones ?? []) {
     score += sz.side === 'enemy' ? 32 : -32;
+  }
+  for (const db of state.droppedBanners ?? []) {
+    score += db.side === 'enemy' ? -36 : 36;
   }
   for (const bp of state.banishedPieces ?? []) {
     const bVal = Math.round(PIECE_DEFS[bp.piece.type].value * 0.38);
@@ -248,13 +317,29 @@ function scoreMoveForOrdering(state: BattleState, move: ChessMove): number {
     const victim = state.pieces.find((p) => p.uid === move.capturedUid);
     if (victim && mover) {
       s += 10000 + PIECE_DEFS[victim.type].value * 10 - PIECE_DEFS[mover.type].value;
-      if (victim.retreatsLeft > 0 || (victim.wardsLeft ?? 0) > 0) s -= 4000;
-      if ((victim.hitsLeft ?? 1) > 1) s -= 3200;
+      const dist = Math.max(Math.abs(move.to.r - move.from.r), Math.abs(move.to.c - move.from.c));
+      if (mover.type === 'battering_ram' && dist >= 2) {
+        s += 3200;
+      } else {
+        if (victim.retreatsLeft > 0 || (victim.wardsLeft ?? 0) > 0) s -= 4000;
+        if ((victim.hitsLeft ?? 1) > 1) s -= 3200;
+      }
     }
   }
   if (move.destroyBarricadeId) s += 320;
   if (move.promotion) s += 8500 + PIECE_DEFS[move.promotion].value;
   if (mover) {
+    const bannerAtTo = (state.droppedBanners ?? []).find((b) => b.r === move.to.r && b.c === move.to.c);
+    if (bannerAtTo) {
+      if (bannerAtTo.side === mover.side && !mover.isLeader && mover.type !== 'banner_bearer' && !mover.hasBanner) {
+        s += 450;
+      } else if (bannerAtTo.side !== mover.side) {
+        s += 520;
+      }
+    }
+    if (mover.type === 'mortar' && !mover.mortarMovedLastTurn) {
+      s -= 120;
+    }
     if ((mover.type === 'caravaneer' || mover.type === 'merchant') && move.to.r === promotionRow(mover.side)) {
       s += 2500;
     }
@@ -954,6 +1039,79 @@ function generateCandidateActions(state: BattleState, side: 'player' | 'enemy', 
     }
   }
 
+  // Mortar Artillery Shell (Mortar)
+  for (const p of state.pieces) {
+    if (p.side !== side || p.type !== 'mortar' || (p.stunnedTurns ?? 0) > 0) continue;
+    const targets = getMortarShellTargets(state, p.uid);
+    if (targets.length === 0) continue;
+    const enemy = side === 'enemy' ? 'player' : 'enemy';
+    let bestTarget: { sq: Coord; val: number } | null = null;
+    for (const sq of targets) {
+      let val = 0;
+      for (const t of state.pieces) {
+        if (t.isLeader || (t.invisibleTurns ?? 0) > 0) continue;
+        const d = Math.max(Math.abs(t.r - sq.r), Math.abs(t.c - sq.c));
+        if (d === 0) {
+          val += t.side === enemy ? Math.round(PIECE_DEFS[t.type].value * 0.72) : -PIECE_DEFS[t.type].value;
+        } else if (d === 1) {
+          val += t.side === enemy ? Math.round(PIECE_DEFS[t.type].value * 0.3) : -Math.round(PIECE_DEFS[t.type].value * 0.45);
+        }
+      }
+      if ((state.fortifications ?? []).some((f) => f.r === sq.r && f.c === sq.c && f.side === enemy)) val += 55;
+      if ((state.barricades ?? []).some((b) => b.r === sq.r && b.c === sq.c && b.side === enemy)) val += 35;
+      if (!bestTarget || val > bestTarget.val) bestTarget = { sq, val };
+    }
+    if (bestTarget && bestTarget.val >= 95) {
+      actions.unshift({ kind: 'mortar_shell', mortarUid: p.uid, target: bestTarget.sq });
+    }
+  }
+
+  // Hornblower Rhythm Toggle
+  for (const p of state.pieces) {
+    if (p.side !== side || p.type !== 'hornblower' || !canToggleHornRhythm(state, p.uid)) continue;
+    const rad = getAuraRadius(p, state.hills, state.fortifications);
+    const alliesInAura = state.pieces.filter(
+      (a) => a.side === side && !a.isLeader && a.uid !== p.uid && Math.max(Math.abs(a.r - p.r), Math.abs(a.c - p.c)) <= rad
+    );
+    const enemy = side === 'enemy' ? 'player' : 'enemy';
+    const nearbyEnemies = state.pieces.filter(
+      (e) => e.side === enemy && Math.max(Math.abs(e.r - p.r), Math.abs(e.c - p.c)) <= rad + 3
+    );
+    const curMode = p.hornMode ?? 'defense';
+    if (curMode === 'defense' && alliesInAura.length >= 2 && nearbyEnemies.length >= 1) {
+      actions.push({ kind: 'horn_rhythm', hornUid: p.uid });
+    } else if (curMode === 'attack' && alliesInAura.length === 0) {
+      actions.push({ kind: 'horn_rhythm', hornUid: p.uid });
+    }
+  }
+
+  // Engineer field ops: demolish adjacent enemy trap/barricade/fort, reload mortar/ranged, bridge river, or build fort
+  for (const p of state.pieces) {
+    if (p.side !== side || p.type !== 'engineer' || p.specialChargesLeft <= 0 || (p.stunnedTurns ?? 0) > 0) {
+      continue;
+    }
+    const demolishTargets = getEngineerDemolishTargets(state, p.uid);
+    if (demolishTargets.length > 0) {
+      actions.unshift({ kind: 'engineer_demolish', engineerUid: p.uid, target: demolishTargets[0] });
+    }
+    const reloadTargets = getEngineerReloadTargets(state, p.uid);
+    if (reloadTargets.length > 0) {
+      const mortarSq = reloadTargets.find((sq) => {
+        const occ = state.pieces.find((x) => x.r === sq.r && x.c === sq.c);
+        return occ?.type === 'mortar' && (occ.mortarMovedLastTurn || occ.specialChargesLeft <= 1);
+      });
+      actions.push({ kind: 'engineer_reload', engineerUid: p.uid, target: mortarSq ?? reloadTargets[0] });
+    }
+    const bridgeSquares = getEngineerBridgeSquares(state, p.uid);
+    if (bridgeSquares.length > 0) {
+      actions.push({ kind: 'engineer_bridge', engineerUid: p.uid, target: bridgeSquares[0] });
+    }
+    const fortCoord = getEngineerBuildFortCoord(state, p.uid);
+    if (fortCoord && ((side === 'enemy' && p.r >= 3) || (side === 'player' && p.r <= BOARD_ROWS - 4))) {
+      actions.push({ kind: 'engineer_fort', engineerUid: p.uid });
+    }
+  }
+
   return actions;
 }
 
@@ -1058,6 +1216,21 @@ function previewAIActionScore(state: BattleState, action: AIAction): { next: Bat
       return {
         next: applyBuildBarricade(state, action.builderUid, action.target, false),
         bonus: 22,
+      };
+    case 'engineer_fort':
+      return {
+        next: applyEngineerBuildFort(state, action.engineerUid, false),
+        bonus: 34,
+      };
+    case 'engineer_bridge':
+      return {
+        next: applyEngineerBuildBridge(state, action.engineerUid, action.target, false),
+        bonus: 28,
+      };
+    case 'engineer_demolish':
+      return {
+        next: applyEngineerDemolish(state, action.engineerUid, action.target, false),
+        bonus: 42,
       };
     case 'ward':
       return {
@@ -1192,6 +1365,31 @@ function previewAIActionScore(state: BattleState, action: AIAction): { next: Bat
       const val = occ ? Math.round(PIECE_DEFS[occ.type].value * 0.36) - 20 : -100;
       return { next: state, bonus: val };
     }
+    case 'mortar_shell': {
+      let val = 0;
+      for (const t of state.pieces) {
+        if (t.isLeader || (t.invisibleTurns ?? 0) > 0) continue;
+        const d = Math.max(Math.abs(t.r - action.target.r), Math.abs(t.c - action.target.c));
+        if (d === 0) {
+          val += t.side === 'player' ? Math.round(PIECE_DEFS[t.type].value * 0.72) : -PIECE_DEFS[t.type].value;
+        } else if (d === 1) {
+          val += t.side === 'player' ? Math.round(PIECE_DEFS[t.type].value * 0.3) : -Math.round(PIECE_DEFS[t.type].value * 0.45);
+        }
+      }
+      if ((state.fortifications ?? []).some((f) => f.r === action.target.r && f.c === action.target.c && f.side === 'player')) val += 55;
+      if ((state.barricades ?? []).some((b) => b.r === action.target.r && b.c === action.target.c && b.side === 'player')) val += 35;
+      return { next: state, bonus: val - 20 };
+    }
+    case 'engineer_reload':
+      return {
+        next: applyEngineerReload(state, action.engineerUid, action.target, false),
+        bonus: 32,
+      };
+    case 'horn_rhythm':
+      return {
+        next: applyToggleHornRhythm(state, action.hornUid, false),
+        bonus: 18,
+      };
   }
 }
 
@@ -1232,7 +1430,8 @@ export function chooseAIMove(state: BattleState): AIAction | null {
         action.kind === 'chain_lightning' ||
         action.kind === 'acid_arrow' ||
         action.kind === 'vampiric_touch' ||
-        action.kind === 'banishment'
+        action.kind === 'banishment' ||
+        action.kind === 'mortar_shell'
       ) {
         const { bonus } = previewAIActionScore(state, action);
         currentScored.push({ action, score: baseEval + bonus });

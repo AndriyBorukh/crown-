@@ -88,6 +88,16 @@ export type PieceType =
   | 'archbishop'
   | 'chancellor'
   | 'amazon'
+  | 'engineer'
+  | 'chariot'
+  | 'griffon'
+  | 'mortar'
+  | 'battering_ram'
+  | 'banner_bearer'
+  | 'hornblower'
+  | 'siege_golem'
+  | 'executioner'
+  | 'shadow_assassin'
   | 'illusory_queen';
 
 export type SpecialAbilityKind =
@@ -119,7 +129,11 @@ export type SpecialAbilityKind =
   | 'wall_of_stone'
   | 'vampiric_touch'
   | 'mirror_image'
-  | 'banishment';
+  | 'banishment'
+  | 'engineer_ops'
+  | 'mortar_shell'
+  | 'banner_aura'
+  | 'horn_rhythm';
 
 export interface PieceDefinition {
   type: PieceType;
@@ -140,6 +154,7 @@ export interface PieceDefinition {
   specialKind?: SpecialAbilityKind;
   maxHits?: number;
   isSummon?: boolean;
+  isBoss?: boolean;
   canCapture?: boolean;
   promotionOptions?: PieceType[];
   squadUpgrades?: { target: PieceType; cost: number }[];
@@ -363,6 +378,10 @@ export interface BattlePiece {
   acidTurns?: number;
   mirrorImages?: number;
   mirrorTurns?: number;
+  mortarMovedLastTurn?: boolean;
+  hasBanner?: boolean;
+  hornMode?: 'attack' | 'defense';
+  fatiguedTurns?: number;
   bonusSpell?: SpecialAbilityKind;
   bonusSpellChargesLeft?: number;
   archmageSpellsLeft?: Partial<Record<SpecialAbilityKind, number>>;
@@ -409,6 +428,20 @@ export interface BattleMine {
   c: number;
 }
 
+export interface BattleFortification {
+  id: string;
+  r: number;
+  c: number;
+  side: Side;
+}
+
+export interface BattleBanner {
+  id: string;
+  r: number;
+  c: number;
+  side: Side;
+}
+
 export interface EnPassantState {
   target: Coord;
   victimUid: string;
@@ -423,6 +456,7 @@ export interface ChessMove {
   capturedUid?: string;
   destroyBarricadeId?: string;
   isEnPassant?: boolean;
+  isHornDash?: boolean;
   castleSide?: 'kingside' | 'queenside';
   promotion?: PieceType;
 }
@@ -463,10 +497,29 @@ export interface BattleState {
   lastMove: {
     from: Coord;
     to: Coord;
-    kind: 'move' | 'capture' | 'revive' | 'retreat' | 'summon' | 'spell' | 'ranged' | 'trap' | 'barricade';
+    kind:
+      | 'move'
+      | 'capture'
+      | 'revive'
+      | 'retreat'
+      | 'summon'
+      | 'spell'
+      | 'ranged'
+      | 'trap'
+      | 'barricade'
+      | 'fort'
+      | 'bridge'
+      | 'siege'
+      | 'banner'
+      | 'horn';
   } | null;
   traps?: BattleTrap[];
   barricades?: BattleBarricade[];
+  fortifications?: BattleFortification[];
+  droppedBanners?: BattleBanner[];
+  rivers?: Coord[];
+  bridges?: Coord[];
+  hills?: Coord[];
   webZones?: BattleWebZone[];
   slowZones?: BattleSlowZone[];
   banishedPieces?: BattleBanishedPiece[];

@@ -29,7 +29,8 @@ type ReferenceFilter =
   | 'officers'
   | 'mages'
   | 'ranged'
-  | 'economy_summon';
+  | 'economy_summon'
+  | 'bosses';
 
 const MAGE_TYPES = new Set<PieceType>([
   'cleric',
@@ -59,11 +60,18 @@ const MAGE_TYPES = new Set<PieceType>([
 const ECONOMY_TYPES = new Set<PieceType>([
   'trapper',
   'builder',
+  'engineer',
   'caravaneer',
   'merchant',
   'thief',
   'digger',
   'alchemist',
+]);
+
+const NON_MAGE_SPECIAL_TYPES = new Set<PieceType>([
+  'mortar',
+  'banner_bearer',
+  'hornblower',
 ]);
 
 function matchesFilter(type: PieceType, filter: ReferenceFilter): boolean {
@@ -72,21 +80,32 @@ function matchesFilter(type: PieceType, filter: ReferenceFilter): boolean {
     case 'all':
       return true;
     case 'frontline':
-      return isFrontline(type) && !def.isSummon;
+      return isFrontline(type) && !def.isSummon && !def.isBoss;
     case 'officers':
-      return !isFrontline(type) && !def.isSummon;
+      return !isFrontline(type) && !def.isSummon && !def.isBoss;
     case 'mages':
-      return MAGE_TYPES.has(type) || Boolean(def.specialKind && !ECONOMY_TYPES.has(type));
+      return (
+        MAGE_TYPES.has(type) ||
+        Boolean(def.specialKind && !ECONOMY_TYPES.has(type) && !NON_MAGE_SPECIAL_TYPES.has(type))
+      );
     case 'ranged':
       return (def.maxRangedAttacks ?? 0) > 0;
     case 'economy_summon':
       return Boolean(def.isSummon) || ECONOMY_TYPES.has(type);
+    case 'bosses':
+      return Boolean(def.isBoss);
   }
 }
 
 function getRoleLabel(type: PieceType): string {
   const def = PIECE_DEFS[type];
+  if (def.isBoss) return 'Міні-бос провінції';
   if (def.isSummon) return 'Прикликана істота';
+  if (type === 'engineer') return 'Польова інженерія';
+  if (type === 'mortar') return 'Облогова артилерія';
+  if (type === 'battering_ram') return 'Облоговий таран';
+  if (type === 'banner_bearer') return 'Аура прапора';
+  if (type === 'hornblower') return 'Сигнальна аура';
   if (isFrontline(type)) return 'Передова лінія';
   if (type === 'king') return 'Монарший лідер';
   if (MAGE_TYPES.has(type)) return 'Магія / Підтримка';
@@ -130,6 +149,7 @@ export const PieceReferenceView: React.FC<PieceReferenceViewProps> = ({
       mages: 0,
       ranged: 0,
       economy_summon: 0,
+      bosses: 0,
     };
     for (const t of ALL_PIECE_TYPES) {
       if (matchesFilter(t, 'frontline')) counts.frontline++;
@@ -137,6 +157,7 @@ export const PieceReferenceView: React.FC<PieceReferenceViewProps> = ({
       if (matchesFilter(t, 'mages')) counts.mages++;
       if (matchesFilter(t, 'ranged')) counts.ranged++;
       if (matchesFilter(t, 'economy_summon')) counts.economy_summon++;
+      if (matchesFilter(t, 'bosses')) counts.bosses++;
     }
     return counts;
   }, []);
@@ -175,7 +196,8 @@ export const PieceReferenceView: React.FC<PieceReferenceViewProps> = ({
     ['officers', `Офіцери й еліта (${filterCounts.officers})`],
     ['mages', `Маги й закляття (${filterCounts.mages})`],
     ['ranged', `Стрільці (${filterCounts.ranged})`],
-    ['economy_summon', `Економіка / Приклики (${filterCounts.economy_summon})`],
+    ['economy_summon', `Інженерія / Приклики (${filterCounts.economy_summon})`],
+    ['bosses', `Міні-боси (${filterCounts.bosses})`],
   ];
 
   const content = (
@@ -287,7 +309,7 @@ export const PieceReferenceView: React.FC<PieceReferenceViewProps> = ({
                 <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-[#B8AA92] tabular-nums">
                   <span className="inline-flex items-center gap-1 text-[#DFC082]">
                     <Coins className="h-3 w-3" />
-                    {def.hireCost !== null ? `${def.hireCost} з.` : 'спец.'}
+                    {def.hireCost !== null ? `${def.hireCost} з.` : def.isBoss ? 'бос' : 'спец.'}
                   </span>
                   <span title="Цінність фігури">Цін. {def.value}</span>
                   {(def.maxRangedAttacks ?? 0) > 0 && (
@@ -398,7 +420,11 @@ export const PieceReferenceView: React.FC<PieceReferenceViewProps> = ({
                 <div className="rounded border border-[#2C251E] bg-[#14110E] p-2.5">
                   <div className="text-[11px] text-[#8E816D]">Базовий найм</div>
                   <div className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-[#DFC082]">
-                    {selectedDef.hireCost !== null ? `${selectedDef.hireCost} з.` : 'Не наймається напряму'}
+                    {selectedDef.hireCost !== null
+                      ? `${selectedDef.hireCost} з.`
+                      : selectedDef.isBoss
+                        ? 'Бос провінції (не наймається)'
+                        : 'Не наймається напряму'}
                   </div>
                 </div>
                 <div className="rounded border border-[#2C251E] bg-[#14110E] p-2.5">

@@ -2242,6 +2242,222 @@ export const PieceIcon: React.FC<PieceIconProps> = React.memo(
             <circle cx="27.5" cy="15" r="1.2" fill={stroke} />
           </g>
         )}
+
+        {/* 85. ENGINEER (Інженер / Сапер): Pioneer Helmet, Shovel & Fortification Trowel */}
+        {type === 'engineer' && (
+          <g>
+            {renderPedestal()}
+            {/* Leather Apron & Tunic */}
+            <path
+              d="M15.5 35 L17.5 18.5 L30.5 18.5 L32.5 35 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            <path d="M20 20 L28 20 L29 34 L19 34 Z" fill={accentFill} opacity={0.85} {...outline} strokeWidth={0.95} />
+            {/* Pioneer Brim Helmet */}
+            <path d="M17.5 17.5 Q24 8.5 30.5 17.5 Z" fill={baseFill} {...outline} />
+            <path d="M15.2 17.5 L32.8 17.5" stroke={accentFill} strokeWidth={2.2} strokeLinecap="round" />
+            {/* Crossed Spade & Wrench-Pick */}
+            <path d="M13 29 L33.5 10.5" stroke={stroke} strokeWidth={1.8} strokeLinecap="round" />
+            <path d="M31.5 8.5 L36.5 10 L35 14.5 Z" fill={accentFill} {...outline} strokeWidth={0.9} />
+            <path d="M12.5 13.5 L15.5 10.5 L18.5 13.5 L15.5 16.5 Z" fill={magicFill} {...outline} strokeWidth={0.9} />
+          </g>
+        )}
+
+        {/* 86. CHARIOT (Колісниця / Ратха): Spoked War Chariot & Battle Standard */}
+        {type === 'chariot' && (
+          <g>
+            {renderPedestal()}
+            {/* Chariot Armored Carriage & Lance */}
+            <path d="M15 28 L17.5 14.5 L31 16.5 L32.5 28 Z" fill={baseFill} {...outline} />
+            <path d="M24 15.5 L24 6.5" stroke={stroke} strokeWidth={1.8} strokeLinecap="round" />
+            <path d="M24 7 L33.5 9.8 L24 12.6 Z" fill={accentFill} {...outline} strokeWidth={0.9} />
+            {/* Twin Spoked War Wheel */}
+            <circle cx="24" cy="27.5" r="7.5" fill={accentFill} {...outline} strokeWidth={1.2} />
+            <circle cx="24" cy="27.5" r="4.8" fill={baseFill} {...outline} strokeWidth={0.95} />
+            <path d="M24 20.5 L24 34.5 M17 27.5 L31 27.5 M19 22.5 L29 32.5 M29 22.5 L19 32.5" stroke={stroke} strokeWidth={1} />
+            <circle cx="24" cy="27.5" r="1.8" fill={magicFill} {...outline} strokeWidth={0.8} />
+          </g>
+        )}
+
+        {/* 87. GRIFFON (Грифон): Winged Eagle-Lion Crest */}
+        {type === 'griffon' && (
+          <g>
+            {/* Spread Feathered Wings */}
+            <path d="M16 24 L6.5 11.5 L15.5 14.5 L11.5 7 L19.5 13.5 Z" fill={accentFill} {...outline} />
+            <path d="M32 24 L41.5 11.5 L32.5 14.5 L36.5 7 L28.5 13.5 Z" fill={accentFill} {...outline} />
+            {renderPedestal()}
+            {/* Lion Chest & Eagle Head */}
+            <path
+              d="M17 35 L18.5 21.5 L20.5 12 L25 7.5 L31.5 11.5 L27.5 14 L29.5 22 L31 35 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            {/* Hooked Eagle Beak & Eye */}
+            <path d="M27.5 11 L35 12.2 L32.5 15.8 L27.2 14.2 Z" fill={magicFill} {...outline} strokeWidth={0.95} />
+            <circle cx="26.2" cy="11.8" r="1.2" fill={stroke} />
+            {/* Talon Guard */}
+            <path d="M20 25 L28 25" stroke={accentFill} strokeWidth={2} strokeLinecap="round" />
+          </g>
+        )}
+
+        {/* 88. SIEGE_GOLEM (Осадний голем): Monolithic Cracked Stone Colossus */}
+        {type === 'siege_golem' && (
+          <g>
+            {renderPedestal()}
+            {/* Massive Shoulders & Battering Fists */}
+            <path
+              d="M11.5 34.5 L12.5 18 L17.5 11.5 L20 6.8 L28 6.8 L30.5 11.5 L35.5 18 L36.5 34.5 L30.5 34.5 L29 25 L19 25 L17.5 34.5 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            {/* Glowing Magma Core & Eye Slit */}
+            <path d="M20 11.5 L28 11.5" stroke={magicFill} strokeWidth={2} strokeLinecap="round" />
+            <polygon points="24,15.5 28.5,20.5 24,25.5 19.5,20.5" fill={magicFill} {...outline} strokeWidth={0.9} />
+            {/* Stone Armor Cracks */}
+            <path d="M14.5 21 L18.5 22.5 M33.5 21 L29.5 22.5 M24 25.5 L24 33" stroke={accentFill} strokeWidth={1.3} strokeLinecap="round" />
+          </g>
+        )}
+
+        {/* 89. EXECUTIONER (Королівський кат): Hooded Headsman with Great-Axe */}
+        {type === 'executioner' && (
+          <g>
+            {renderPedestal()}
+            {/* Broad Cloaked Torso & Pointed Hood */}
+            <path
+              d="M15 35 L17.5 18.5 L20 12 L24 5.8 L28 12 L30.5 18.5 L33 35 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            {/* Mask Eye Slit */}
+            <path d="M21 13.5 L27 13.5" stroke={magicFill} strokeWidth={1.6} strokeLinecap="round" />
+            {/* Giant Double-Bitted Great-Axe */}
+            <path d="M13 33 L32.5 8.5" stroke={stroke} strokeWidth={2} strokeLinecap="round" />
+            <path
+              d="M25.5 8.5 Q31.5 6 35.5 10.5 Q32.5 15.5 27 14.5 Z"
+              fill={accentFill}
+              {...outline}
+              strokeWidth={1.05}
+            />
+            <path
+              d="M25.5 12 Q20 10.5 19.5 6.5 Q24.5 6.2 27.5 9.5 Z"
+              fill={accentFill}
+              {...outline}
+              strokeWidth={0.95}
+            />
+          </g>
+        )}
+
+        {/* 90. SHADOW_ASSASSIN (Тіньовий ассасин): Veiled Shadow-Dancer with Twin Curved Daggers */}
+        {type === 'shadow_assassin' && (
+          <g>
+            {renderPedestal()}
+            {/* Twin Curved Shadow Blades */}
+            <path d="M18 23 Q9.5 17 11 9.5 Q14.5 14 20.5 19 Z" fill={accentFill} {...outline} strokeWidth={0.95} />
+            <path d="M30 23 Q38.5 17 37 9.5 Q33.5 14 27.5 19 Z" fill={accentFill} {...outline} strokeWidth={0.95} />
+            {/* Sleek Hooded Silhouette */}
+            <path
+              d="M16.5 35 L19 20.5 L19.5 12 L24 6.2 L28.5 12 L29 20.5 L31.5 35 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            {/* Veil Scarf & Glowing Eyes */}
+            <path d="M19.8 15.5 L28.2 15.5 L27.5 20 L20.5 20 Z" fill={accentFill} {...outline} strokeWidth={0.9} />
+            <circle cx="22" cy="13.2" r="1" fill={magicFill} />
+            <circle cx="26" cy="13.2" r="1" fill={magicFill} />
+          </g>
+        )}
+        {/* 91. MORTAR (Мортира): Heavy Siege Carriage with Elevated Mortar Tube */}
+        {type === 'mortar' && (
+          <g>
+            {renderPedestal()}
+            {/* Elevated Cast-Iron Mortar Barrel */}
+            <path
+              d="M19 25 L27.5 10.5 L34.5 14.5 L26 29 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            <path d="M26 11 L35.5 16.5" stroke={accentFill} strokeWidth={2.2} strokeLinecap="round" />
+            <circle cx="32.5" cy="9.5" r="2.2" fill={magicFill} {...outline} strokeWidth={0.85} />
+            {/* Timber Carriage & Heavy Siege Wheel */}
+            <path d="M13.5 31.5 L16 23.5 L30.5 23.5 L33.5 31.5 Z" fill={accentFill} {...outline} strokeWidth={1.1} />
+            <circle cx="20.5" cy="29.5" r="5.5" fill={baseFill} {...outline} strokeWidth={1.2} />
+            <circle cx="20.5" cy="29.5" r="2" fill={accentFill} {...outline} strokeWidth={0.9} />
+            <path d="M20.5 24 L20.5 35 M15 29.5 L26 29.5" stroke={stroke} strokeWidth={0.95} />
+          </g>
+        )}
+
+        {/* 92. BATTERING_RAM (Облоговий таран): Wheeled Siege Shed & Iron Ram-Head Beam */}
+        {type === 'battering_ram' && (
+          <g>
+            {renderPedestal()}
+            {/* Timber Siege Frame */}
+            <path
+              d="M13 31.5 L15.5 16.5 L24 12 L32.5 16.5 L35 31.5 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            {/* Heavy Suspended Ramming Beam & Iron Ram Head */}
+            <path d="M11 22.5 L33 22.5 L33 26.5 L11 26.5 Z" fill={accentFill} {...outline} strokeWidth={1.1} />
+            <path d="M31.5 20.5 L38.5 24.5 L31.5 28.5 Z" fill={magicFill} {...outline} strokeWidth={1.1} />
+            {/* Twin Armored Siege Wheels */}
+            <circle cx="17.5" cy="31" r="4" fill={accentFill} {...outline} strokeWidth={1.1} />
+            <circle cx="30.5" cy="31" r="4" fill={accentFill} {...outline} strokeWidth={1.1} />
+            <circle cx="17.5" cy="31" r="1.4" fill={stroke} />
+            <circle cx="30.5" cy="31" r="1.4" fill={stroke} />
+          </g>
+        )}
+
+        {/* 93. BANNER_BEARER (Прапороносець): Armored Herald with High Fluttering War Standard */}
+        {type === 'banner_bearer' && (
+          <g>
+            {renderPedestal()}
+            {/* Standard Pole & Spear Finial */}
+            <path d="M29.5 35 L29.5 6.5" stroke={stroke} strokeWidth={1.9} strokeLinecap="round" />
+            <polygon points="29.5,4.2 31.6,7.8 27.4,7.8" fill={magicFill} {...outline} strokeWidth={0.85} />
+            {/* Swallowtail Battle Banner */}
+            <path
+              d="M29.5 8 L41.5 10.5 L38 14 L41.5 17.5 L29.5 19.5 Z"
+              fill={accentFill}
+              {...outline}
+              strokeWidth={1.05}
+            />
+            <circle cx="34" cy="13.8" r="1.6" fill={magicFill} />
+            {/* Armored Bearer Silhouette */}
+            <path
+              d="M14.5 35 L16.5 21 L26 21 L28 35 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            <circle cx="21.2" cy="15.5" r="4.2" fill={baseFill} {...outline} />
+            <path d="M18 15.2 L24.4 15.2" stroke={accentFill} strokeWidth={1.6} strokeLinecap="round" />
+          </g>
+        )}
+
+        {/* 94. HORNBLOWER (Горніст): Cloaked Signaler with Raised Warhorn */}
+        {type === 'hornblower' && (
+          <g>
+            {renderPedestal()}
+            {/* Cloaked Signaler Body */}
+            <path
+              d="M14 35 L16.5 20.5 L25.5 20.5 L28 35 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            <circle cx="20.5" cy="15" r="4.2" fill={baseFill} {...outline} />
+            <path d="M17.5 11.8 Q20.5 8.5 23.8 11.8" fill={accentFill} {...outline} strokeWidth={0.95} />
+            {/* Curved Brass Warhorn */}
+            <path
+              d="M23.5 16.5 Q31 15 35.5 9.5 L38.5 13.5 Q32 20 24.5 19 Z"
+              fill={accentFill}
+              {...outline}
+              strokeWidth={1.05}
+            />
+            {/* Acoustic Signal Arcs */}
+            <path d="M38.5 8.5 Q41 11 39.5 14.5" fill="none" stroke={magicFill} strokeWidth={1.4} strokeLinecap="round" />
+            <path d="M41.5 7 Q44.5 11 42.5 16.5" fill="none" stroke={magicFill} strokeWidth={1.2} strokeLinecap="round" />
+          </g>
+        )}
       </svg>
     );
   }

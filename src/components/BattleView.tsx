@@ -34,8 +34,10 @@ import {
   Target,
   Trash2,
   Undo2,
+  Volume2,
   Wand2,
   Wind,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
@@ -60,6 +62,10 @@ import {
   applyChainLightning,
   applyCommandRetreat,
   applyDispelMagic,
+  applyEngineerBuildBridge,
+  applyEngineerBuildFort,
+  applyEngineerDemolish,
+  applyEngineerReload,
   applyFireball,
   applyHaste,
   applyMagicArrow,
@@ -67,6 +73,7 @@ import {
   applyMagicStorm,
   applyMirrorImage,
   applyMistyStep,
+  applyMortarShell,
   applyMove,
   applyPlaceTrap,
   applyRangedAttack,
@@ -78,21 +85,30 @@ import {
   applyTelepathMindControl,
   applyTelepathStun,
   applyThunderwave,
+  applyToggleHornRhythm,
   applyTransposition,
   applyVampiricTouch,
   applyWallOfStone,
   applyWebSpell,
   BANISHMENT_DC,
+  canToggleHornRhythm,
   CHAIN_LIGHTNING_DCS,
   COMMAND_DC,
   FIREBALL_DC,
   generateLegalMovesForPiece,
   getAcidArrowTargets,
+  getActiveHornModeForPiece,
+  getAuraRadius,
   getBanishmentTargets,
+  getBannerD20Modifier,
   getBarricadeSquares,
   getChainLightningTargets,
   getCommandRetreatTargets,
   getDispelTargets,
+  getEngineerBridgeSquares,
+  getEngineerBuildFortCoord,
+  getEngineerDemolishTargets,
+  getEngineerReloadTargets,
   getFireballOptions,
   getHasteTargets,
   getMagicArrowTargets,
@@ -100,12 +116,14 @@ import {
   getMagicStormOptions,
   getMirrorImageTargets,
   getMistyStepSquares,
+  getMortarShellTargets,
   getNecromancerSkeletonSources,
   getPromotionChoices,
   getRangedTargets,
   getRevivableCaptured,
   getReviveSquares,
   getSanctuaryTargets,
+  getShieldWallKeys,
   getSlowCastTargets,
   getSummonSquares,
   getTelepathInvisTargets,
@@ -120,7 +138,11 @@ import {
   getWallOfStoneTargets,
   getWardTargets,
   getWebCastTargets,
+  isInInquisitorAura,
+  isMortarBraced,
+  isSquareShieldWallProtected,
   MAGIC_STORM_DC,
+  MORTAR_DC,
   needsPromotion,
   retreatBattle,
   SANCTUARY_DC,
@@ -130,7 +152,9 @@ import {
   WEB_DC,
 } from '../engine/chess';
 import type {
+  BattleBanner,
   BattleBarricade,
+  BattleFortification,
   BattleMine,
   BattlePiece,
   BattleReport,
@@ -254,6 +278,10 @@ type PlayerAbilityMode =
   | { kind: 'vampiric_touch' }
   | { kind: 'mirror_image' }
   | { kind: 'banishment' }
+  | { kind: 'engineer_bridge' }
+  | { kind: 'engineer_demolish' }
+  | { kind: 'engineer_reload' }
+  | { kind: 'mortar_shell' }
   | null;
 
 interface PlannedMoveItem {
@@ -426,6 +454,48 @@ export const BattleView: React.FC<BattleViewProps> = ({
     return map;
   }, [battle.slowZones]);
 
+  const fortByPos = useMemo(() => {
+    const map = new Map<string, BattleFortification>();
+    for (const f of battle.fortifications ?? []) {
+      map.set(`${f.r},${f.c}`, f);
+    }
+    return map;
+  }, [battle.fortifications]);
+
+  const riverSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const sq of battle.rivers ?? []) {
+      set.add(`${sq.r},${sq.c}`);
+    }
+    return set;
+  }, [battle.rivers]);
+
+  const bridgeSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const sq of battle.bridges ?? []) {
+      set.add(`${sq.r},${sq.c}`);
+    }
+    return set;
+  }, [battle.bridges]);
+
+  const hillSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const sq of battle.hills ?? []) {
+      set.add(`${sq.r},${sq.c}`);
+    }
+    return set;
+  }, [battle.hills]);
+
+  const shieldWallKeys = useMemo(() => getShieldWallKeys(battle.pieces), [battle.pieces]);
+
+  const droppedBannerByPos = useMemo(() => {
+    const map = new Map<string, BattleBanner>();
+    for (const b of battle.droppedBanners ?? []) {
+      map.set(`${b.r},${b.c}`, b);
+    }
+    return map;
+  }, [battle.droppedBanners]);
+
   const activeHastedPiece = useMemo(
     () =>
       battle.activeHastedUid
@@ -449,6 +519,28 @@ export const BattleView: React.FC<BattleViewProps> = ({
     }
     return null;
   }, [selectedPiece, inspectPieceUid, battle.pieces]);
+
+  const inspectedAuraSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!inspectedPiece || (inspectedPiece.stunnedTurns ?? 0) > 0) return set;
+    const hasAura =
+      inspectedPiece.type === 'banner_bearer' ||
+      Boolean(inspectedPiece.hasBanner) ||
+      inspectedPiece.type === 'hornblower' ||
+      inspectedPiece.type === 'inquisitor';
+    if (!hasAura) return set;
+    const rad = getAuraRadius(inspectedPiece, battle.hills, battle.fortifications);
+    for (let dr = -rad; dr <= rad; dr++) {
+      for (let dc = -rad; dc <= rad; dc++) {
+        const sr = inspectedPiece.r + dr;
+        const sc = inspectedPiece.c + dc;
+        if (sr >= 0 && sr < BOARD_ROWS && sc >= 0 && sc < BOARD_COLS) {
+          set.add(`${sr},${sc}`);
+        }
+      }
+    }
+    return set;
+  }, [inspectedPiece, battle.hills, battle.fortifications]);
 
   const isPlayerTurnActive = battle.turn === 'player' && !battle.outcome && !report;
   const canUseSpecialActions = isPlayerTurnActive && !battle.activeHastedUid && !planMode;
@@ -812,6 +904,66 @@ export const BattleView: React.FC<BattleViewProps> = ({
     return getBanishmentTargets(battle, inspectedPiece.uid);
   }, [battle, inspectedPiece, canUseSpecialActions]);
 
+  const engineerFortCoord = useMemo(() => {
+    if (
+      !inspectedPiece ||
+      inspectedPiece.side !== 'player' ||
+      !hasSpecialSpell(inspectedPiece, 'engineer_ops') ||
+      !isPlayerTurnActive
+    ) {
+      return null;
+    }
+    return getEngineerBuildFortCoord(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const engineerBridgeSquares = useMemo(() => {
+    if (
+      !inspectedPiece ||
+      inspectedPiece.side !== 'player' ||
+      !hasSpecialSpell(inspectedPiece, 'engineer_ops') ||
+      !isPlayerTurnActive
+    ) {
+      return [];
+    }
+    return getEngineerBridgeSquares(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const engineerDemolishTargets = useMemo(() => {
+    if (
+      !inspectedPiece ||
+      inspectedPiece.side !== 'player' ||
+      !hasSpecialSpell(inspectedPiece, 'engineer_ops') ||
+      !isPlayerTurnActive
+    ) {
+      return [];
+    }
+    return getEngineerDemolishTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const engineerReloadTargets = useMemo(() => {
+    if (
+      !inspectedPiece ||
+      inspectedPiece.side !== 'player' ||
+      !hasSpecialSpell(inspectedPiece, 'engineer_ops') ||
+      !isPlayerTurnActive
+    ) {
+      return [];
+    }
+    return getEngineerReloadTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const mortarShellTargets = useMemo(() => {
+    if (
+      !inspectedPiece ||
+      inspectedPiece.side !== 'player' ||
+      !hasSpecialSpell(inspectedPiece, 'mortar_shell') ||
+      !isPlayerTurnActive
+    ) {
+      return [];
+    }
+    return getMortarShellTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
   const abilityTargetSet = useMemo(() => {
     const set = new Set<string>();
     if (!abilityMode || battle.activeHastedUid) return set;
@@ -876,6 +1028,14 @@ export const BattleView: React.FC<BattleViewProps> = ({
       for (const sq of mirrorImageTargets) set.add(`${sq.r},${sq.c}`);
     } else if (abilityMode.kind === 'banishment') {
       for (const sq of banishmentTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'engineer_bridge') {
+      for (const sq of engineerBridgeSquares) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'engineer_demolish') {
+      for (const sq of engineerDemolishTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'engineer_reload') {
+      for (const sq of engineerReloadTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'mortar_shell') {
+      for (const sq of mortarShellTargets) set.add(`${sq.r},${sq.c}`);
     }
     return set;
   }, [
@@ -908,6 +1068,10 @@ export const BattleView: React.FC<BattleViewProps> = ({
     vampiricTouchTargets,
     mirrorImageTargets,
     banishmentTargets,
+    engineerBridgeSquares,
+    engineerDemolishTargets,
+    engineerReloadTargets,
+    mortarShellTargets,
   ]);
 
   const stormBandPreviewSet = useMemo(() => {
@@ -930,7 +1094,12 @@ export const BattleView: React.FC<BattleViewProps> = ({
       }
       return set;
     }
-    if ((abilityMode?.kind === 'web_spell' || abilityMode?.kind === 'slow') && hoveredStormCenter) {
+    if (
+      (abilityMode?.kind === 'web_spell' ||
+        abilityMode?.kind === 'slow' ||
+        abilityMode?.kind === 'mortar_shell') &&
+      hoveredStormCenter
+    ) {
       for (let dr = -1; dr <= 1; dr++) {
         for (let dc = -1; dc <= 1; dc++) {
           const sr = hoveredStormCenter.r + dr;
@@ -1113,6 +1282,30 @@ export const BattleView: React.FC<BattleViewProps> = ({
       } else if (action.kind === 'banishment') {
         nextState = applyBanishment(battle, action.casterUid, action.target, true);
         soundEngine.playRevive();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'engineer_fort') {
+        nextState = applyEngineerBuildFort(battle, action.engineerUid, true);
+        soundEngine.playMove();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'engineer_bridge') {
+        nextState = applyEngineerBuildBridge(battle, action.engineerUid, action.target, true);
+        soundEngine.playMove();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'engineer_demolish') {
+        nextState = applyEngineerDemolish(battle, action.engineerUid, action.target, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'engineer_reload') {
+        nextState = applyEngineerReload(battle, action.engineerUid, action.target, true);
+        soundEngine.playRevive();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'mortar_shell') {
+        nextState = applyMortarShell(battle, action.mortarUid, action.target, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'horn_rhythm') {
+        nextState = applyToggleHornRhythm(battle, action.hornUid, true);
+        soundEngine.playMove();
         if (nextState.inCheck) soundEngine.playCheck();
       } else {
         nextState = applyMagicBolts(battle, action.warlockUid, action.target, true);
@@ -1511,6 +1704,38 @@ export const BattleView: React.FC<BattleViewProps> = ({
       soundEngine.playRevive();
       if (nextState.inCheck) soundEngine.playCheck();
       finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'engineer_bridge') {
+      const nextState = applyEngineerBuildBridge(battle, selectedPiece.uid, coord, true);
+      soundEngine.playMove();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'engineer_demolish') {
+      const nextState = applyEngineerDemolish(battle, selectedPiece.uid, coord, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'engineer_reload') {
+      const nextState = applyEngineerReload(battle, selectedPiece.uid, coord, true);
+      soundEngine.playRevive();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'mortar_shell') {
+      const nextState = applyMortarShell(battle, selectedPiece.uid, coord, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
     }
   };
 
@@ -1671,6 +1896,8 @@ export const BattleView: React.FC<BattleViewProps> = ({
               </h1>
               <span className="truncate text-xs font-medium text-[#9E917B]">
                 · {province?.name} ({kingdom?.shortName}) · {battle.isRaid ? 'Рейд' : 'Штурм'}
+                {(battle.rivers?.length ?? 0) > 0 ? ' · Річка' : ''}
+                {(battle.hills?.length ?? 0) > 0 ? ' · Пагорби' : ''}
               </span>
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
@@ -1901,6 +2128,14 @@ export const BattleView: React.FC<BattleViewProps> = ({
                 'Оберіть союзника (крім лідера) у радіусі 3: створює 3 дзеркальні двійники на 4 ходи (d20 ≤ 12 поглинає удар).'}
               {abilityMode.kind === 'banishment' &&
                 `Оберіть ворога (крім лідера) у радіусі 4: Вигнання (d20 < ${BANISHMENT_DC}) прибирає ціль у потойбіччя на 2 раунди.`}
+              {abilityMode.kind === 'engineer_bridge' &&
+                'Оберіть суміжну клітинку річки, щоб навести понтонний міст для вільного переходу військ.'}
+              {abilityMode.kind === 'engineer_demolish' &&
+                'Оберіть суміжну ворожу пастку, загородження або редут, щоб безпечно їх знешкодити.'}
+              {abilityMode.kind === 'engineer_reload' &&
+                'Оберіть суміжну союзну мортиру (закріпить лафет і +1 залп) або стрільця (+1 постріл).'}
+              {abilityMode.kind === 'mortar_shell' &&
+                `Оберіть ціль на відстані 3–6 (на пагорбі +1): 3×3 залп мортири ігнорує редут, руйнує укріплення та сіє осколки (Скл. ${MORTAR_DC} / 14).`}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               {abilityMode.kind === 'wall_of_stone' && (
@@ -1948,8 +2183,16 @@ export const BattleView: React.FC<BattleViewProps> = ({
                 const playerTrap = playerTrapByPos.get(key);
                 const barricade = barricadeByPos.get(key);
                 const mine = mineByPos.get(key);
+                const fort = fortByPos.get(key);
+                const isRiver = riverSet.has(key);
+                const isBridge = bridgeSet.has(key);
+                const isUnbridgedRiver = isRiver && !isBridge;
+                const isHill = hillSet.has(key);
                 const webZone = webCellMap.get(key);
                 const slowZone = slowCellMap.get(key);
+                const isShieldWall = shieldWallKeys.has(key);
+                const droppedBanner = droppedBannerByPos.get(key);
+                const inInspectedAura = inspectedAuraSet.has(key);
                 const isSelected = virtualOcc?.uid === effectiveSelectedUid;
                 const isTranspositionFirst =
                   abilityMode?.kind === 'transposition' &&
@@ -1967,6 +2210,8 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     abilityMode?.kind === 'summon_iron' ||
                     abilityMode?.kind === 'place_trap' ||
                     abilityMode?.kind === 'build_barricade' ||
+                    abilityMode?.kind === 'engineer_bridge' ||
+                    abilityMode?.kind === 'engineer_reload' ||
                     abilityMode?.kind === 'cast_ward' ||
                     abilityMode?.kind === 'telepath_invis' ||
                     abilityMode?.kind === 'sanctuary' ||
@@ -1992,7 +2237,9 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     abilityMode?.kind === 'chain_lightning' ||
                     abilityMode?.kind === 'acid_arrow' ||
                     abilityMode?.kind === 'vampiric_touch' ||
-                    abilityMode?.kind === 'banishment');
+                    abilityMode?.kind === 'banishment' ||
+                    abilityMode?.kind === 'engineer_demolish' ||
+                    abilityMode?.kind === 'mortar_shell');
                 const isStormBand = stormBandPreviewSet.has(key);
 
                 const isLastMoveFrom =
@@ -2003,8 +2250,21 @@ export const BattleView: React.FC<BattleViewProps> = ({
                   occ && occ.isLeader && battle.inCheck === occ.side;
 
                 let bgClass = isLight ? 'bg-[#C8B594]' : 'bg-[#6E563F]';
+                if (isUnbridgedRiver) {
+                  bgClass = isLight ? 'bg-[#356380]' : 'bg-[#254962]';
+                } else if (isBridge) {
+                  bgClass = isLight ? 'bg-[#866C44]' : 'bg-[#604B2E]';
+                } else if (isHill) {
+                  bgClass = isLight ? 'bg-[#BDA876]' : 'bg-[#816C44]';
+                }
                 if (isLastMoveFrom || isLastMoveTo) {
-                  bgClass = isLight ? 'bg-[#D3BD79]' : 'bg-[#866C36]';
+                  bgClass = isUnbridgedRiver
+                    ? isLight
+                      ? 'bg-[#467A98]'
+                      : 'bg-[#305E7C]'
+                    : isLight
+                      ? 'bg-[#D3BD79]'
+                      : 'bg-[#866C36]';
                 }
                 if (isSelected || isTranspositionFirst) {
                   bgClass = 'bg-[#B99241]';
@@ -2062,22 +2322,25 @@ export const BattleView: React.FC<BattleViewProps> = ({
                           abilityMode?.kind === 'fireball' ||
                           abilityMode?.kind === 'web_spell' ||
                           abilityMode?.kind === 'slow' ||
-                          abilityMode?.kind === 'wall_of_stone') &&
+                          abilityMode?.kind === 'wall_of_stone' ||
+                          abilityMode?.kind === 'mortar_shell') &&
                         isAbilityTarget
                       ) {
                         setHoveredStormCenter({ r, c });
                       }
                     }}
-                    aria-label={`${formatCoord(r, c)}${occ ? ` ${PIECE_DEFS[occ.type].name}` : barricade ? ' Загородження' : mine ? ' Шахта' : playerTrap ? ' Пастка' : ''}${webZone ? ' Павутина' : ''}${slowZone ? ' Сповільнення' : ''}`}
+                    aria-label={`${formatCoord(r, c)}${isUnbridgedRiver ? ' Річка' : ''}${isBridge ? ' Понтонний міст' : ''}${isHill ? ' Пагорб' : ''}${fort ? ' Редут' : ''}${isShieldWall ? ' Стіна щитів' : ''}${droppedBanner ? ' Впалий прапор' : ''}${occ ? ` ${PIECE_DEFS[occ.type].name}` : barricade ? ' Загородження' : mine ? ' Шахта' : playerTrap ? ' Пастка' : ''}${webZone ? ' Павутина' : ''}${slowZone ? ' Сповільнення' : ''}`}
                     className={`relative flex aspect-square items-center justify-center p-0.5 transition-colors focus:outline-none ${bgClass} ${
                       isCheckedKing ? 'board-check-glow' : ''
+                    } ${inInspectedAura && !isSelected ? 'ring-1 ring-inset ring-[#E5C170]/50' : ''} ${
+                      isShieldWall ? 'shadow-[inset_0_-2px_0_rgba(223,192,130,0.85)]' : ''
                     }`}
                   >
                     {/* Coordinates on edges */}
                     {c === 0 && (
                       <span
-                        className={`pointer-events-none absolute top-0.5 left-0.5 text-[8px] font-mono leading-none sm:text-[9px] ${
-                          isLight ? 'text-[#5A4633]' : 'text-[#D6C3A5]'
+                        className={`pointer-events-none absolute top-0.5 left-0.5 z-10 text-[8px] font-mono leading-none sm:text-[9px] ${
+                          isUnbridgedRiver ? 'text-[#CBE8FA]' : isLight ? 'text-[#5A4633]' : 'text-[#D6C3A5]'
                         }`}
                       >
                         {BOARD_ROWS - r}
@@ -2085,12 +2348,99 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     )}
                     {r === BOARD_ROWS - 1 && (
                       <span
-                        className={`pointer-events-none absolute right-0.5 bottom-0.5 text-[8px] font-mono leading-none sm:text-[9px] ${
-                          isLight ? 'text-[#5A4633]' : 'text-[#D6C3A5]'
+                        className={`pointer-events-none absolute right-0.5 bottom-0.5 z-10 text-[8px] font-mono leading-none sm:text-[9px] ${
+                          isUnbridgedRiver ? 'text-[#CBE8FA]' : isLight ? 'text-[#5A4633]' : 'text-[#D6C3A5]'
                         }`}
                       >
                         {String.fromCharCode(97 + c)}
                       </span>
+                    )}
+
+                    {/* River Wave Terrain Layer */}
+                    {isUnbridgedRiver && (
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="pointer-events-none absolute inset-0 h-full w-full opacity-55"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M2 10 Q8 6 14 10 T26 10 T32 10"
+                          fill="none"
+                          stroke="#9FD8F5"
+                          strokeWidth="1.2"
+                        />
+                        <path
+                          d="M0 19 Q7 15 14 19 T28 19"
+                          fill="none"
+                          stroke="#7FC5EA"
+                          strokeWidth="1.1"
+                        />
+                        <path
+                          d="M4 26 Q11 23 18 26 T30 26"
+                          fill="none"
+                          stroke="#6AB2DA"
+                          strokeWidth="1"
+                        />
+                      </svg>
+                    )}
+
+                    {/* Pontoon Bridge Deck over River */}
+                    {isBridge && (
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="pointer-events-none absolute inset-0 h-full w-full opacity-85"
+                        aria-hidden="true"
+                      >
+                        <path d="M0 5 Q8 3 16 5 T32 5 M0 27 Q8 29 16 27 T32 27" fill="none" stroke="#5393B8" strokeWidth="1.2" />
+                        <rect x="6" y="1" width="20" height="30" fill="#7C5C34" stroke="#2D1E0E" strokeWidth="1.1" />
+                        <path d="M7 6 H25 M7 11 H25 M7 16 H25 M7 21 H25 M7 26 H25" stroke="#422E17" strokeWidth="1" />
+                        <path d="M6.5 1 V31 M25.5 1 V31" stroke="#D9AE5E" strokeWidth="1.4" />
+                      </svg>
+                    )}
+
+                    {/* Hill Elevation Contour Overlay */}
+                    {isHill && (
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="pointer-events-none absolute inset-0 h-full w-full opacity-60"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M3 27 L11 15 L17 20 L23 11 L29 27 Z"
+                          fill="rgba(56,42,20,0.22)"
+                          stroke={isLight ? '#574223' : '#DFC58D'}
+                          strokeWidth="1"
+                          strokeLinejoin="round"
+                        />
+                        <path
+                          d="M20 7.5 L23 3.5 L26 7.5 Z"
+                          fill={isLight ? '#5B4523' : '#E8CFA0'}
+                        />
+                      </svg>
+                    )}
+
+                    {/* Fortification / Redoubt Stone Battlements */}
+                    {fort && (
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="pointer-events-none absolute inset-0 h-full w-full"
+                        aria-hidden="true"
+                      >
+                        <rect
+                          x="1.5"
+                          y="1.5"
+                          width="29"
+                          height="29"
+                          rx="2"
+                          fill={fort.side === 'player' ? 'rgba(210,174,98,0.16)' : 'rgba(186,74,66,0.18)'}
+                          stroke={fort.side === 'player' ? '#E4C37A' : '#D96A62'}
+                          strokeWidth="1.6"
+                        />
+                        <rect x="1" y="1" width="4.5" height="4.5" fill={fort.side === 'player' ? '#DFC082' : '#C85A52'} stroke="#1B140C" strokeWidth="0.7" />
+                        <rect x="26.5" y="1" width="4.5" height="4.5" fill={fort.side === 'player' ? '#DFC082' : '#C85A52'} stroke="#1B140C" strokeWidth="0.7" />
+                        <rect x="1" y="26.5" width="4.5" height="4.5" fill={fort.side === 'player' ? '#DFC082' : '#C85A52'} stroke="#1B140C" strokeWidth="0.7" />
+                        <rect x="26.5" y="26.5" width="4.5" height="4.5" fill={fort.side === 'player' ? '#DFC082' : '#C85A52'} stroke="#1B140C" strokeWidth="0.7" />
+                      </svg>
                     )}
 
                     {/* Druid Web Zone Cobweb Overlay */}
@@ -2244,6 +2594,23 @@ export const BattleView: React.FC<BattleViewProps> = ({
                       </svg>
                     )}
 
+                    {/* Dropped War Banner Marker */}
+                    {droppedBanner && !occ && !barricade && (
+                      <svg
+                        viewBox="0 0 32 32"
+                        className="pointer-events-none h-[78%] w-[78%] drop-shadow-[0_2px_2px_rgba(0,0,0,0.55)]"
+                        aria-hidden="true"
+                      >
+                        <path d="M9 26 L22 7" stroke="#E5C890" strokeWidth="1.8" strokeLinecap="round" />
+                        <path
+                          d="M21 8.5 L28 11 L23 14.5 L25.5 18 L17 14.5 Z"
+                          fill={droppedBanner.side === 'player' ? '#D4A548' : '#A8423B'}
+                          stroke="#18120C"
+                          strokeWidth="1.1"
+                        />
+                      </svg>
+                    )}
+
                     {/* Legal Move Indicator (Empty Square) */}
                     {legalMove && !(planMode ? virtualOcc : occ) && !barricade && (
                       <span className="pointer-events-none h-2.5 w-2.5 rounded-full bg-[#1C1610]/45 ring-1 ring-[#F4E8D0]/40 sm:h-3 sm:w-3" />
@@ -2358,6 +2725,46 @@ export const BattleView: React.FC<BattleViewProps> = ({
                             className="pointer-events-none absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full bg-[#F2C85B] ring-1 ring-[#1A140C]"
                             title="Несе руду з шахти"
                           />
+                        )}
+                        {occ.hasBanner && occ.type !== 'banner_bearer' && (
+                          <span
+                            className="pointer-events-none absolute top-0.5 left-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#DFC082] font-mono text-[8px] font-bold text-[#1A1208] ring-1 ring-[#140E08]"
+                            title="Несе піднятий прапор (+2 d20 союзникам)"
+                          >
+                            П
+                          </span>
+                        )}
+                        {occ.type === 'hornblower' && (
+                          <span
+                            className={`pointer-events-none absolute bottom-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-sm font-mono text-[8px] font-bold ring-1 ring-[#140E08] ${
+                              (occ.hornMode ?? 'defense') === 'attack'
+                                ? 'bg-[#E2735B] text-[#1D0906]'
+                                : 'bg-[#6DB8DF] text-[#081A24]'
+                            }`}
+                            title={
+                              (occ.hornMode ?? 'defense') === 'attack'
+                                ? 'Ритм рогу: Атака'
+                                : 'Ритм рогу: Оборона'
+                            }
+                          >
+                            {(occ.hornMode ?? 'defense') === 'attack' ? 'А' : 'О'}
+                          </span>
+                        )}
+                        {occ.type === 'mortar' && !isMortarBraced(battle, occ) && (
+                          <span
+                            className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#E59247] font-mono text-[8px] font-bold text-[#1D1004] ring-1 ring-[#140E08]"
+                            title="Лафет розхитаний після переміщення"
+                          >
+                            Л
+                          </span>
+                        )}
+                        {(occ.fatiguedTurns ?? 0) > 0 && (
+                          <span
+                            className="pointer-events-none absolute top-0.5 left-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#9D8563] font-mono text-[8px] font-bold text-[#19120A] ring-1 ring-[#140E08]"
+                            title="Втома після ривка: хід не далі 1 клітинки"
+                          >
+                            В
+                          </span>
                         )}
                       </div>
                     )}
@@ -2586,6 +2993,133 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     Кислота роз’їдає фігуру ({inspectedPiece.acidTurns} ход.): у кінці ходу кидок d20 &lt; {ACID_ARROW_DC}.
                   </p>
                 )}
+                {(inspectedPiece.fatiguedTurns ?? 0) > 0 && (
+                  <p className="rounded border border-[#735D3E] bg-[#211A11] px-2.5 py-1.5 text-xs font-medium text-[#E5CFA8]">
+                    Втома: цього ходу рух обмежено до 1 клітинки.
+                  </p>
+                )}
+                {inspectedPiece.hasBanner && inspectedPiece.type !== 'banner_bearer' && (
+                  <p className="rounded border border-[#7D6633] bg-[#241C0E] px-2.5 py-1.5 text-xs font-medium text-[#F2D58B]">
+                    Прапороносець за сумісництвом: несе прапор і поширює ауру +2 d20 та захист від відкидання.
+                  </p>
+                )}
+                {inspectedPiece.type === 'mortar' && (
+                  <p
+                    className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
+                      isMortarBraced(battle, inspectedPiece)
+                        ? 'border-[#45684C] bg-[#142217] text-[#BFE8C7]'
+                        : 'border-[#7A4D28] bg-[#26170C] text-[#F2BF8F]'
+                    }`}
+                  >
+                    {isMortarBraced(battle, inspectedPiece)
+                      ? 'Лафет закріплено: мортира готова до артилерійського залпу.'
+                      : 'Лафет розхитаний після переміщення: стрільба можлива після простою 1 хід або перезаряджання інженером.'}
+                  </p>
+                )}
+                {(inspectedPiece.type === 'banner_bearer' ||
+                  inspectedPiece.hasBanner ||
+                  inspectedPiece.type === 'hornblower' ||
+                  inspectedPiece.type === 'inquisitor') && (
+                  <p className="rounded border border-[#5D4C2F] bg-[#1F1910] px-2.5 py-1.5 text-xs font-medium text-[#DFC88E] tabular-nums">
+                    {getAuraRadius(inspectedPiece, battle.hills, battle.fortifications) === 4
+                      ? 'Сигнальна висота активна: радіус аури розширено до 4 кл. (пагорб / редут).'
+                      : 'Радіус аури: 2 кл. (на пагорбі або у власному редуті — 4 кл.).'}
+                  </p>
+                )}
+                {(() => {
+                  const inShieldWall = isSquareShieldWallProtected(
+                    battle.pieces,
+                    inspectedPiece.side,
+                    inspectedPiece.r,
+                    inspectedPiece.c
+                  );
+                  const bannerMod = getBannerD20Modifier(battle, inspectedPiece);
+                  const hornMode = getActiveHornModeForPiece(
+                    battle.pieces,
+                    inspectedPiece,
+                    battle.hills,
+                    battle.fortifications
+                  );
+                  const inInqAura = isInInquisitorAura(
+                    battle.pieces,
+                    inspectedPiece.r,
+                    inspectedPiece.c,
+                    battle.hills,
+                    battle.fortifications
+                  );
+                  if (!inShieldWall && bannerMod === 0 && !hornMode && !inInqAura) return null;
+                  return (
+                    <div className="space-y-1.5 text-xs">
+                      {inShieldWall && (
+                        <p className="rounded border border-[#6E5931] bg-[#211A0E] px-2.5 py-1.5 font-medium text-[#EBD6A0]">
+                          Стіна щитів: +3 до ухилення від пострілів, +2 від магії площі, захист від осколків та відкидання.
+                        </p>
+                      )}
+                      {bannerMod > 0 && (
+                        <p className="rounded border border-[#735D28] bg-[#241C0C] px-2.5 py-1.5 font-medium text-[#F5DB92]">
+                          Аура прапора: +2 до кидків d20 і захист від відкидання.
+                        </p>
+                      )}
+                      {bannerMod < 0 && (
+                        <p className="rounded border border-[#6E3631] bg-[#241110] px-2.5 py-1.5 font-medium text-[#EEB0AA]">
+                          Втрачений стяг поруч: -2 до кидків d20 (можна підібрати союзником).
+                        </p>
+                      )}
+                      {hornMode === 'attack' && (
+                        <p className="rounded border border-[#7A3F2D] bg-[#26140F] px-2.5 py-1.5 font-medium text-[#F5B9A6]">
+                          Ритм Атаки: +2 до атакувальних d20 і +1 кл. ривку вперед (втома без взяття).
+                        </p>
+                      )}
+                      {hornMode === 'defense' && (
+                        <p className="rounded border border-[#325D78] bg-[#11202B] px-2.5 py-1.5 font-medium text-[#A9DCFA]">
+                          Ритм Оборони: +2 до захисних d20, імунітет до відкидання та підкорення.
+                        </p>
+                      )}
+                      {inInqAura && (
+                        <p className="rounded border border-[#5D4C6E] bg-[#1C1624] px-2.5 py-1.5 font-medium text-[#D6C4EE]">
+                          Зона чистого заліза (Інквізитор): блокує невидимість, двійників і магічні відступи.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Current Square Terrain / Fortification Status */}
+                {(() => {
+                  const posKey = `${inspectedPiece.r},${inspectedPiece.c}`;
+                  const onFort = fortByPos.get(posKey);
+                  const onHill = hillSet.has(posKey);
+                  const onBridge = bridgeSet.has(posKey);
+                  const onRiver = riverSet.has(posKey) && !onBridge;
+                  if (!onFort && !onHill && !onBridge && !onRiver) return null;
+                  return (
+                    <div className="space-y-1.5 text-xs">
+                      {onFort && (
+                        <p className="flex items-center gap-1.5 rounded border border-[#725B30] bg-[#241C0F] px-2.5 py-1.5 font-medium text-[#EAD39C]">
+                          <Shield className="h-3.5 w-3.5 shrink-0 text-[#DFC082]" />
+                          У редуті: поглинає 1 прямий удар і блокує простріл гармат.
+                        </p>
+                      )}
+                      {onHill && (
+                        <p className="flex items-center gap-1.5 rounded border border-[#615230] bg-[#211B10] px-2.5 py-1.5 font-medium text-[#DFC88E]">
+                          <Mountain className="h-3.5 w-3.5 shrink-0 text-[#DFC082]" />
+                          На пагорбі: +1 до дальності та +2 до ухилення від пострілів.
+                        </p>
+                      )}
+                      {onRiver && (
+                        <p className="flex items-center gap-1.5 rounded border border-[#2F5B78] bg-[#11202B] px-2.5 py-1.5 font-medium text-[#9DD3F2]">
+                          <Droplets className="h-3.5 w-3.5 shrink-0 text-[#7EC4E8]" />
+                          У руслі річки: ковзні фігури зупиняються тут перед виходом.
+                        </p>
+                      )}
+                      {onBridge && (
+                        <p className="flex items-center gap-1.5 rounded border border-[#5D492C] bg-[#1F180F] px-2.5 py-1.5 font-medium text-[#DFC89A]">
+                          На понтонному мосту: вільний перехід через річку.
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Special Charges Remaining */}
                 {(inspectedPiece.retreatsLeft > 0 ||
@@ -2820,6 +3354,121 @@ export const BattleView: React.FC<BattleViewProps> = ({
                               ? 'Оберіть поле'
                               : 'Побудувати'
                             : 'Немає місця'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                {/* Engineer Field Engineering (Fortification / Bridge / Demolish) */}
+                {inspectedPiece.side === 'player' &&
+                  hasSpecialSpell(inspectedPiece, 'engineer_ops') &&
+                  canUseSpecialActions && (
+                    <div className="space-y-1.5 border-t border-[#2A231C] pt-3">
+                      <button
+                        type="button"
+                        disabled={!engineerFortCoord}
+                        onClick={() => {
+                          const nextState = applyEngineerBuildFort(battle, inspectedPiece.uid, true);
+                          soundEngine.playMove();
+                          if (nextState.inCheck) soundEngine.playCheck();
+                          finishPlayerAction(nextState);
+                        }}
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          engineerFortCoord
+                            ? 'border-[#57452B] bg-[#211A11] text-[#E5D3B3] hover:bg-[#2A2116]'
+                            : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Shield className="h-4 w-4 shrink-0 text-[#DFC082]" />
+                          Спорудити редут на місці ({spellChargesFor(inspectedPiece, 'engineer_ops')})
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {engineerFortCoord ? 'Побудувати' : 'Недоступно'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={engineerBridgeSquares.length === 0}
+                        onClick={() => {
+                          setSelectedUid(inspectedPiece.uid);
+                          setAbilityMode(abilityMode?.kind === 'engineer_bridge' ? null : { kind: 'engineer_bridge' });
+                        }}
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          abilityMode?.kind === 'engineer_bridge'
+                            ? 'border-[#73C7E8] bg-[#162936] text-[#E6F8FF]'
+                            : engineerBridgeSquares.length > 0
+                              ? 'border-[#335368] bg-[#142029] text-[#CBE7F5] hover:bg-[#1B2B36]'
+                              : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Droplets className="h-4 w-4 shrink-0 text-[#7EC4E8]" />
+                          Навести понтонний міст ({spellChargesFor(inspectedPiece, 'engineer_ops')})
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {engineerBridgeSquares.length > 0
+                            ? abilityMode?.kind === 'engineer_bridge'
+                              ? 'Оберіть річку'
+                              : `${engineerBridgeSquares.length} кл.`
+                            : 'Немає річки'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={engineerDemolishTargets.length === 0}
+                        onClick={() => {
+                          setSelectedUid(inspectedPiece.uid);
+                          setAbilityMode(abilityMode?.kind === 'engineer_demolish' ? null : { kind: 'engineer_demolish' });
+                        }}
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          abilityMode?.kind === 'engineer_demolish'
+                            ? 'border-[#E08A4B] bg-[#2C1A0E] text-[#FCEAD9]'
+                            : engineerDemolishTargets.length > 0
+                              ? 'border-[#5C3A20] bg-[#21150D] text-[#ECC9AD] hover:bg-[#291B11]'
+                              : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Trash2 className="h-4 w-4 shrink-0 text-[#E59866]" />
+                          Розмінувати / Зруйнувати ({spellChargesFor(inspectedPiece, 'engineer_ops')})
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {engineerDemolishTargets.length > 0
+                            ? abilityMode?.kind === 'engineer_demolish'
+                              ? 'Оберіть ціль'
+                              : `${engineerDemolishTargets.length} ціл.`
+                            : 'Немає цілей'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={engineerReloadTargets.length === 0}
+                        onClick={() => {
+                          setSelectedUid(inspectedPiece.uid);
+                          setAbilityMode(abilityMode?.kind === 'engineer_reload' ? null : { kind: 'engineer_reload' });
+                        }}
+                        className={`flex min-h-[40px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          abilityMode?.kind === 'engineer_reload'
+                            ? 'border-[#DFC082] bg-[#2D2315] text-[#FAF0DA]'
+                            : engineerReloadTargets.length > 0
+                              ? 'border-[#57452B] bg-[#211A11] text-[#E5D3B3] hover:bg-[#2A2116]'
+                              : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Wrench className="h-4 w-4 shrink-0 text-[#DFC082]" />
+                          Перезарядити / закріпити ({spellChargesFor(inspectedPiece, 'engineer_ops')})
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {engineerReloadTargets.length > 0
+                            ? abilityMode?.kind === 'engineer_reload'
+                              ? 'Оберіть союзника'
+                              : `${engineerReloadTargets.length} ціл.`
+                            : 'Немає поруч'}
                         </span>
                       </button>
                     </div>
@@ -3845,6 +4494,79 @@ export const BattleView: React.FC<BattleViewProps> = ({
                               ? 'Оберіть ціль'
                               : `${banishmentTargets.length} вор.`
                             : 'Немає в рад. 4'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                {/* Mortar Artillery Shell */}
+                {inspectedPiece.side === 'player' &&
+                  hasSpecialSpell(inspectedPiece, 'mortar_shell') &&
+                  canUseSpecialActions && (
+                    <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                      <button
+                        type="button"
+                        disabled={mortarShellTargets.length === 0}
+                        onClick={() => {
+                          setSelectedUid(inspectedPiece.uid);
+                          setHoveredStormCenter(null);
+                          setAbilityMode(abilityMode?.kind === 'mortar_shell' ? null : { kind: 'mortar_shell' });
+                        }}
+                        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          abilityMode?.kind === 'mortar_shell'
+                            ? 'border-[#E08A4B] bg-[#361D10] text-[#FFEADB]'
+                            : mortarShellTargets.length > 0
+                              ? 'border-[#6E391F] bg-[#26140C] text-[#F2CCB6] hover:bg-[#30190F]'
+                              : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Crosshair className="h-4 w-4 shrink-0 text-[#F28C52]" />
+                          Залп мортири 3×3 ({spellChargesFor(inspectedPiece, 'mortar_shell')})
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {mortarShellTargets.length > 0
+                            ? abilityMode?.kind === 'mortar_shell'
+                              ? 'Оберіть ціль'
+                              : `${mortarShellTargets.length} ціл.`
+                            : isMortarBraced(battle, inspectedPiece)
+                              ? 'Немає в рад. 3–6'
+                              : 'Закріпіть лафет'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                {/* Hornblower Rhythm Switch */}
+                {inspectedPiece.side === 'player' &&
+                  inspectedPiece.type === 'hornblower' &&
+                  canUseSpecialActions && (
+                    <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                      <button
+                        type="button"
+                        disabled={!canToggleHornRhythm(battle, inspectedPiece.uid)}
+                        onClick={() => {
+                          const nextState = applyToggleHornRhythm(battle, inspectedPiece.uid, true);
+                          soundEngine.playMove();
+                          if (nextState.inCheck) soundEngine.playCheck();
+                          finishPlayerAction(nextState);
+                        }}
+                        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          !canToggleHornRhythm(battle, inspectedPiece.uid)
+                            ? 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                            : (inspectedPiece.hornMode ?? 'defense') === 'attack'
+                              ? 'border-[#3B6D8C] bg-[#13222E] text-[#CBE7FA] hover:bg-[#192E3E]'
+                              : 'border-[#7D4230] bg-[#29150F] text-[#FAD1C4] hover:bg-[#361C14]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Volume2 className="h-4 w-4 shrink-0 text-[#DFC082]" />
+                          {(inspectedPiece.hornMode ?? 'defense') === 'attack'
+                            ? 'Перемкнути на Ритм Оборони'
+                            : 'Перемкнути на Ритм Атаки'}
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {(inspectedPiece.hornMode ?? 'defense') === 'attack' ? 'Зараз: АТК' : 'Зараз: ОБР'}
                         </span>
                       </button>
                     </div>

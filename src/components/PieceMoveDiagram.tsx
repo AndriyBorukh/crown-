@@ -13,7 +13,10 @@ function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
     type === 'crossbowman' ||
     type === 'ranger' ||
     type === 'arcane_archer' ||
-    type === 'adventurer';
+    type === 'adventurer' ||
+    type === 'chariot' ||
+    type === 'griffon' ||
+    type === 'mortar';
   const gridSize = isRange4 ? 9 : 7;
   const cells: CellMark[][] = Array.from({ length: gridSize }, () =>
     Array<CellMark>(gridSize).fill('empty')
@@ -207,6 +210,7 @@ function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
     case 'inquisitor':
     case 'merchant':
     case 'digger':
+    case 'engineer':
       slide([[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]], 1);
       break;
     case 'knight':
@@ -316,6 +320,52 @@ function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
       break;
     case 'illusory_queen':
       slide([[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]], 6, 'move');
+      break;
+    case 'chariot':
+      slide([[-1, 0], [1, 0], [0, -1], [0, 1]], 4);
+      slide([[-1, -1], [-1, 1], [1, -1], [1, 1]], 1);
+      break;
+    case 'griffon':
+      slide([[-1, -1], [-1, 1], [1, -1], [1, 1]], 1);
+      for (const [dr, dc] of [[-1, -1], [-1, 1], [1, -1], [1, 1]]) {
+        const sr = or + dr;
+        const sc = oc + dc;
+        for (let s = 1; s <= 3; s++) {
+          set(sr + dr * s, sc, 'dash');
+          set(sr, sc + dc * s, 'dash');
+        }
+      }
+      break;
+    case 'siege_golem':
+      slide([[-1, 0], [1, 0], [0, -1], [0, 1]], 2);
+      slide([[-1, -1], [-1, 1], [1, -1], [1, 1]], 1);
+      break;
+    case 'executioner':
+      slide([[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]], 2);
+      break;
+    case 'shadow_assassin':
+      for (const [dr, dc] of [[-2, -1], [-2, 1], [-1, -2], [-1, 2], [1, -2], [1, 2], [2, -1], [2, 1]]) {
+        set(or + dr, oc + dc, 'both');
+      }
+      slide([[-1, -1], [-1, 1], [1, -1], [1, 1]], 1);
+      break;
+    case 'mortar':
+      slide([[-1, 0], [1, 0], [0, -1], [0, 1]], 1, 'move');
+      for (let dr = -4; dr <= 4; dr++) {
+        for (let dc = -4; dc <= 4; dc++) {
+          const dist = Math.max(Math.abs(dr), Math.abs(dc));
+          if (dist >= 3 && dist <= 4) {
+            set(or + dr, oc + dc, 'ranged');
+          }
+        }
+      }
+      break;
+    case 'battering_ram':
+      slide([[-1, 0], [1, 0], [0, -1], [0, 1]], 3);
+      break;
+    case 'banner_bearer':
+    case 'hornblower':
+      slide([[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [-1, 1], [1, -1], [1, 1]], 1);
       break;
   }
 
