@@ -9,27 +9,33 @@ interface PieceMoveDiagramProps {
 type CellMark = 'origin' | 'move' | 'capture' | 'both' | 'dash' | 'ranged' | 'empty';
 
 function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
+  const isRange6 = type === 'heavy_crossbowman';
+  const isRange5 = type === 'arquebusier';
   const isRange4 =
     type === 'crossbowman' ||
+    type === 'slinger' ||
     type === 'ranger' ||
     type === 'arcane_archer' ||
     type === 'adventurer' ||
     type === 'chariot' ||
     type === 'griffon' ||
     type === 'mortar';
-  const gridSize = isRange4 ? 9 : 7;
+  const gridSize = isRange6 ? 13 : isRange5 ? 11 : isRange4 ? 9 : 7;
   const cells: CellMark[][] = Array.from({ length: gridSize }, () =>
     Array<CellMark>(gridSize).fill('empty')
   );
-  const or =
-    isRange4
-      ? 4
-      : type === 'stormtrooper' || type === 'light_infantry' || type === 'lance'
-        ? 5
-        : type === 'halberdier' || type === 'spearman'
-          ? 4
-          : 3;
-  const oc = isRange4 ? 4 : 3;
+  const or = isRange6
+    ? 6
+    : isRange5
+      ? 5
+      : isRange4
+        ? 4
+        : type === 'stormtrooper' || type === 'light_infantry' || type === 'lance'
+          ? 5
+          : type === 'halberdier' || type === 'spearman' || type === 'pikeman'
+            ? 4
+            : 3;
+  const oc = isRange6 ? 6 : isRange5 ? 5 : isRange4 ? 4 : 3;
 
   const set = (r: number, c: number, m: CellMark) => {
     if (r >= 0 && r < gridSize && c >= 0 && c < gridSize && !(r === or && c === oc)) {
@@ -91,13 +97,23 @@ function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
       set(or - 1, oc + 1, 'capture');
       set(or + 1, oc, 'dash');
       break;
+    case 'legionary':
+    case 'fire_thrower':
+      markRangedRing(2);
+      set(or - 1, oc, 'move');
+      set(or - 2, oc, 'dash');
+      set(or - 1, oc - 1, 'capture');
+      set(or - 1, oc + 1, 'capture');
+      break;
     case 'archer':
+    case 'cossack_plastun':
       markRangedRing(3);
       set(or - 1, oc, 'move');
       set(or - 2, oc, 'dash');
       set(or - 1, oc - 1, 'capture');
       set(or - 1, oc + 1, 'capture');
       break;
+    case 'slinger':
     case 'crossbowman':
     case 'ranger':
     case 'arcane_archer':
@@ -106,6 +122,24 @@ function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
       set(or - 2, oc, 'dash');
       set(or - 1, oc - 1, 'capture');
       set(or - 1, oc + 1, 'capture');
+      break;
+    case 'arquebusier':
+      markRangedRing(5);
+      set(or - 1, oc, 'move');
+      set(or - 2, oc, 'dash');
+      set(or - 1, oc - 1, 'capture');
+      set(or - 1, oc + 1, 'capture');
+      break;
+    case 'heavy_crossbowman':
+      markRangedRing(6);
+      set(or - 1, oc, 'move');
+      set(or - 2, oc, 'dash');
+      set(or - 1, oc - 1, 'capture');
+      set(or - 1, oc + 1, 'capture');
+      break;
+    case 'pikeman':
+      set(or - 1, oc, 'both');
+      set(or - 2, oc, 'capture');
       break;
     case 'skeleton':
       set(or - 1, oc, 'both');
@@ -132,6 +166,8 @@ function buildGrid(type: PieceType): { cells: CellMark[][]; gridSize: number } {
       set(or, oc + 1, 'dash');
       break;
     case 'soldier':
+    case 'doppelsoeldner':
+    case 'berserker':
       set(or - 1, oc, 'both');
       set(or - 2, oc, 'dash');
       set(or - 1, oc - 1, 'capture');

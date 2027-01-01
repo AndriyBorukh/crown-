@@ -17,11 +17,20 @@ export type PieceType =
   | 'grenadier'
   | 'soldier'
   | 'shieldbearer'
+  | 'legionary'
+  | 'pikeman'
+  | 'doppelsoeldner'
+  | 'berserker'
   | 'halberdier'
   | 'stormtrooper'
   | 'medic'
+  | 'slinger'
   | 'archer'
   | 'crossbowman'
+  | 'heavy_crossbowman'
+  | 'arquebusier'
+  | 'cossack_plastun'
+  | 'fire_thrower'
   | 'ranger'
   | 'arcane_archer'
   | 'trapper'
@@ -133,7 +142,16 @@ export type SpecialAbilityKind =
   | 'engineer_ops'
   | 'mortar_shell'
   | 'banner_aura'
-  | 'horn_rhythm';
+  | 'horn_rhythm'
+  | 'entrench'
+  | 'fear_aura'
+  | 'silence_zone'
+  | 'darkness_zone'
+  | 'ice_sheet'
+  | 'soul_link'
+  | 'earthquake'
+  | 'frailty_curse'
+  | 'holy_purge';
 
 export interface PieceDefinition {
   type: PieceType;
@@ -379,12 +397,20 @@ export interface BattlePiece {
   mirrorImages?: number;
   mirrorTurns?: number;
   mortarMovedLastTurn?: boolean;
+  entrenched?: boolean;
+  reloadingTurns?: number;
+  shieldBroken?: boolean;
+  panicTurns?: number;
+  frailtyTurns?: number;
+  soulLinkUid?: string;
+  soulLinkTurns?: number;
   hasBanner?: boolean;
   hornMode?: 'attack' | 'defense';
   fatiguedTurns?: number;
   bonusSpell?: SpecialAbilityKind;
   bonusSpellChargesLeft?: number;
   archmageSpellsLeft?: Partial<Record<SpecialAbilityKind, number>>;
+  packSpellsLeft?: Partial<Record<SpecialAbilityKind, number>>;
 }
 
 export interface BattleTrap {
@@ -410,6 +436,38 @@ export interface BattleWebZone {
 }
 
 export interface BattleSlowZone {
+  id: string;
+  r: number;
+  c: number;
+  side: Side;
+  turnsLeft: number;
+}
+
+export interface BattleFireZone {
+  id: string;
+  r: number;
+  c: number;
+  side: Side;
+  turnsLeft: number;
+}
+
+export interface BattleSilenceZone {
+  id: string;
+  r: number;
+  c: number;
+  side: Side;
+  turnsLeft: number;
+}
+
+export interface BattleDarknessZone {
+  id: string;
+  r: number;
+  c: number;
+  side: Side;
+  turnsLeft: number;
+}
+
+export interface BattleIceZone {
   id: string;
   r: number;
   c: number;
@@ -511,7 +569,9 @@ export interface BattleState {
       | 'bridge'
       | 'siege'
       | 'banner'
-      | 'horn';
+      | 'horn'
+      | 'entrench'
+      | 'fire';
   } | null;
   traps?: BattleTrap[];
   barricades?: BattleBarricade[];
@@ -522,6 +582,10 @@ export interface BattleState {
   hills?: Coord[];
   webZones?: BattleWebZone[];
   slowZones?: BattleSlowZone[];
+  fireZones?: BattleFireZone[];
+  silenceZones?: BattleSilenceZone[];
+  darknessZones?: BattleDarknessZone[];
+  iceZones?: BattleIceZone[];
   banishedPieces?: BattleBanishedPiece[];
   mines?: BattleMine[];
   activeHastedUid?: string;

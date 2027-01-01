@@ -430,6 +430,27 @@ export const PieceIcon: React.FC<PieceIconProps> = React.memo(
           </g>
         )}
 
+        {/* 7b. PIKEMAN (Пікінер): Tercio Morion-Helm Soldier with Long Pike */}
+        {type === 'pikeman' && (
+          <g>
+            {/* Tall Tercio Pike diagonally behind/beside */}
+            <path d="M10.5 6.8 L10.5 36.8" stroke={stroke} strokeWidth={2.1} strokeLinecap="round" />
+            <path d="M10.5 2.4 L13.4 9 L10.5 7.8 L7.6 9 Z" fill={faceFill} {...outline} strokeWidth={0.95} />
+            <path d="M10.5 9.2 L10.5 13" stroke={accentFill} strokeWidth={2.2} />
+            {renderPedestal()}
+            {/* Steel Cuirass & Tassets */}
+            <path d="M14 35 C15 27.6 17.6 24.4 24 24.4 C30.4 24.4 33 27.6 34 35 Z" fill={bodyFill} {...outline} />
+            <path d="M24 25 L24 34 M17.5 28.5 L30.5 28.5" {...carve} strokeWidth={1.15} />
+            {/* Face & Goatee */}
+            <path d="M17.2 14.8 L30.8 14.8 L30.8 22.8 L17.2 22.8 Z" fill={faceFill} {...outline} />
+            {renderEyes(24, 17.8, 2.8, true)}
+            <path d="M21 20.8 Q24 22.2 27 20.8 L25.6 25 L22.4 25 Z" fill={hairFill} {...outline} strokeWidth={0.9} />
+            {/* Curved Spanish Morion Helmet */}
+            <path d="M13 15.2 C16.5 16.5 31.5 16.5 35 15.2 L31.2 12 C29.8 6.8 18.2 6.8 16.8 12 Z" fill={baseFill} {...outline} />
+            <path d="M24 5.2 C25.6 7.4 25.6 10.6 24 12.8 C22.4 10.6 22.4 7.4 24 5.2 Z" fill={accentFill} {...outline} strokeWidth={0.9} />
+          </g>
+        )}
+
         {/* 8. HALBERDIER (Алебардщик): Varangian Dane-Axe Warrior */}
         {type === 'halberdier' && (
           <g>
@@ -867,6 +888,199 @@ export const PieceIcon: React.FC<PieceIconProps> = React.memo(
             <path d="M12.5 26.2 L22.5 29.8 L32.5 26.2" fill="none" stroke={carveLine} strokeWidth={1} />
             <rect x="21" y="21.5" width="3" height="12.5" rx="1" fill={baseFill} {...outline} />
             <path d="M22.5 18.8 L24.5 22 L20.5 22 Z" fill={faceFill} {...outline} strokeWidth={0.8} />
+          </g>
+        )}
+
+        {/* 25b. HEAVY CROSSBOWMAN (Тяжкий арбалетчик): Armoured Pavise Arbalestier */}
+        {type === 'heavy_crossbowman' && (
+          <g>
+            {/* Bolt Quiver on Back Right */}
+            <path d="M31.5 14 L36.5 11.5 L37.8 18 L32.5 21 Z" fill={accentFill} {...outline} strokeWidth={1.1} />
+            <path d="M34 10.5 L35.2 14 M36.2 9.8 L37 13.4" stroke={faceFill} strokeWidth={1.2} strokeLinecap="round" />
+            {renderPedestal()}
+            {/* Tall Grounded Pavise Shield on Left */}
+            <path
+              d="M6.8 13.8 L15.6 13.8 L15.6 35.6 C13.2 37 9.2 37 6.8 35.6 Z"
+              fill={accentFill}
+              {...outline}
+            />
+            <path d="M11.2 15.2 L11.2 34.4 M8 23.5 L14.4 23.5" {...carve} strokeWidth={1.15} />
+            {/* Heavy Brigandine & Pauldrons */}
+            <path d="M14.2 35 C15 27.5 17.5 24 24.2 24 C30.5 24 33 27.5 34 35 Z" fill={bodyFill} {...outline} />
+            {/* Reinforced Visored Helm & Face Slit */}
+            <path d="M17.2 15.2 L30.8 15.2 L30.8 22.8 L17.2 22.8 Z" fill={faceFill} {...outline} />
+            {renderEyes(24, 17.8, 2.7, true)}
+            <path d="M17 20.5 L31 20.5 L29.2 24.8 L18.8 24.8 Z" fill={baseFill} {...outline} />
+            <path
+              d="M14.8 15.6 L33.2 15.6 L31.2 11.6 C29.8 6.8 18.2 6.8 16.8 11.6 Z"
+              fill={baseFill}
+              {...outline}
+            />
+            <path d="M24 7.8 L24 15.2" {...carve} strokeWidth={1.1} />
+            {/* Heavy Steel Windlass Arbalest */}
+            <path d="M14.2 27.2 C18.2 22.6 30.2 22.6 34.2 27.2" fill="none" stroke={accentFill} strokeWidth={2.7} strokeLinecap="round" />
+            <path d="M14.2 27.2 L24.2 31.2 L34.2 27.2" fill="none" stroke={carveLine} strokeWidth={1.05} />
+            <rect x="22.6" y="21.4" width="3.2" height="13.2" rx="1" fill={baseFill} {...outline} />
+            <path d="M24.2 18.2 L26.6 22 L21.8 22 Z" fill={faceFill} {...outline} strokeWidth={0.85} />
+          </g>
+        )}
+
+        {/* 25c. SLINGER (Пращник): Light Skirmisher with Whirling Stone Sling */}
+        {type === 'slinger' && (
+          <g>
+            {/* Whirling Sling Arc & Stone */}
+            <path d="M11 16 C10.5 6.5 29 5 34.5 11.5" fill="none" stroke={accentFill} strokeWidth={1.4} strokeLinecap="round" strokeDasharray="2 1.6" />
+            <circle cx="35.8" cy="12.5" r="2.7" fill={faceFill} {...outline} strokeWidth={1} />
+            <path d="M33.2 13 L27.5 18.5" stroke={carveLine} strokeWidth={1.1} />
+            {renderPedestal()}
+            {/* Tunic & Stone Pouch */}
+            <path d="M13 35 C14 28.2 16.5 24.8 22.5 24.8 C28.5 24.8 31 28.2 32 35 Z" fill={bodyFill} {...outline} />
+            <rect x="24.2" y="27.2" width="6.2" height="5.4" rx="1.4" fill={accentFill} {...outline} strokeWidth={0.9} />
+            {/* Face & Headband */}
+            <path d="M16 14.5 L29 14.5 L29 22.8 L16 22.8 Z" fill={faceFill} {...outline} />
+            {renderEyes(22.5, 17.5, 2.8, false)}
+            <path d="M15.2 12.2 L29.8 12.2 L29.8 15.2 L15.2 15.2 Z" fill={accentFill} {...outline} strokeWidth={0.9} />
+            <path d="M15.5 12.2 C16.5 7.8 28.5 7.8 29.5 12.2 Z" fill={hairFill} {...outline} />
+            <path d="M19.8 21.2 Q22.5 22.4 25.2 21.2" {...carve} strokeWidth={1.05} />
+          </g>
+        )}
+
+        {/* 25d. ARQUEBUSIER (Аркебузир): Renaissance Matchlock Gunner */}
+        {type === 'arquebusier' && (
+          <g>
+            {/* Bandolier Flasks across chest */}
+            {renderPedestal()}
+            <path d="M12.5 35 C13.5 28 16.2 24.6 22.5 24.6 C28.8 24.6 31.5 28 32.5 35 Z" fill={bodyFill} {...outline} />
+            <path d="M16 25.2 L29.2 33.4" stroke={accentFill} strokeWidth={1.8} />
+            <circle cx="19" cy="27.2" r="1.2" fill={faceFill} {...outline} strokeWidth={0.6} />
+            <circle cx="22.5" cy="29.4" r="1.2" fill={faceFill} {...outline} strokeWidth={0.6} />
+            <circle cx="26" cy="31.5" r="1.2" fill={faceFill} {...outline} strokeWidth={0.6} />
+            {/* Face & Mustache */}
+            <path d="M15.8 14.8 L29.2 14.8 L29.2 22.6 L15.8 22.6 Z" fill={faceFill} {...outline} />
+            {renderEyes(22.5, 17.5, 2.8, true)}
+            <path d="M16.2 20.6 C19 19.6 26 19.6 28.8 20.6 L26.8 25.2 L18.2 25.2 Z" fill={hairFill} {...outline} />
+            {/* Wide-Brimmed Hat with Plume */}
+            <path d="M10.5 15 L34.5 15 L29.5 12.2 C28.5 7.4 16.5 7.4 15.5 12.2 Z" fill={baseFill} {...outline} />
+            <path d="M29 12 C33.5 9.5 34.5 6.2 30.8 4.8 C30.8 8 29.8 10 27.6 11.4 Z" fill={accentFill} {...outline} strokeWidth={0.85} />
+            {/* Matchlock Arquebus Barrel diagonally up-right */}
+            <path d="M12.5 30 L34.5 17.5" stroke={stroke} strokeWidth={3} strokeLinecap="round" />
+            <path d="M13 29.8 L34.8 17.3" stroke={faceFill} strokeWidth={1.15} strokeLinecap="round" />
+            <circle cx="35.6" cy="16.8" r="1.7" fill={magicFill} />
+          </g>
+        )}
+
+        {/* 25e. COSSACK PLASTUN (Козацький пластун): Zaporozhian Scout with Chub & Samopal */}
+        {type === 'cossack_plastun' && (
+          <g>
+            {/* Long Samopal Flintlock slung on Left */}
+            <path d="M10 10.5 L15 35.5" stroke={stroke} strokeWidth={2.3} strokeLinecap="round" />
+            <path d="M9.6 9.8 L11.5 18" stroke={faceFill} strokeWidth={1.2} strokeLinecap="round" />
+            {renderPedestal()}
+            {/* Cossack Kaftan & Wide Sash */}
+            <path d="M12.5 35 C13.5 27.8 16.2 24.4 22.8 24.4 C29.4 24.4 32.2 27.8 33.2 35 Z" fill={bodyFill} {...outline} />
+            <path d="M13.8 30.8 L31.8 30.8" stroke={accentFill} strokeWidth={2.6} />
+            {/* Face & Classic Drooping Mustache */}
+            <path d="M16 14 L29.6 14 L29.6 22.6 L16 22.6 Z" fill={faceFill} {...outline} />
+            {renderEyes(22.8, 17.2, 2.8, true)}
+            <path
+              d="M15.6 20.6 C18.5 19 27.1 19 30 20.6 L30.6 26.2 L26.5 23.2 C24.4 21.8 21.2 21.8 19.1 23.2 L15 26.2 Z"
+              fill={hairFill}
+              {...outline}
+            />
+            {/* Shaved Crown with Long Chub Lock & Fur Papakha */}
+            <path d="M15.2 14.2 C15.8 9.2 29.8 9.2 30.4 14.2 Z" fill={baseFill} {...outline} />
+            <path d="M22.8 9.4 C27.8 6.8 32.2 9.6 31.4 15.8 C29.8 12.6 27.4 11.4 24.4 11.8 Z" fill={hairFill} {...outline} strokeWidth={0.95} />
+          </g>
+        )}
+
+        {/* 25f. LEGIONARY (Легіонер): Plumed Galea, Scutum Shield & Pilum */}
+        {type === 'legionary' && (
+          <g>
+            {/* Pilum Javelin on Right */}
+            <path d="M35 16 L35 35.5" stroke={stroke} strokeWidth={2.0} strokeLinecap="round" />
+            <path d="M35 7.5 L35 16.5" stroke={faceFill} strokeWidth={1.3} strokeLinecap="round" />
+            <polygon points="35,4.8 32.8,10 35,9 37.2,10" fill={accentFill} stroke={stroke} strokeWidth={0.9} />
+            {renderPedestal()}
+            {/* Lorica Segmentata Torso */}
+            <path d="M13 35 C14 27 17 24.2 23 24.2 C29 24.2 32 27 33 35 Z" fill={bodyFill} {...outline} />
+            <path d="M14.2 28.4 L31.8 28.4 M13.8 31.6 L32.2 31.6" {...carve} strokeWidth={1.0} />
+            {/* Face & Roman Galea Helmet with Transverse Crest */}
+            <path d="M16.5 14.5 L29.5 14.5 L29.5 22.8 L16.5 22.8 Z" fill={faceFill} {...outline} />
+            {renderEyes(23, 17.6, 2.7, true)}
+            <path d="M15.4 15.2 C15.8 9.2 30.2 9.2 30.6 15.2 Z" fill={baseFill} {...outline} />
+            <path d="M14.5 10.6 C18 4.8 28 4.8 31.5 10.6 L28.5 11.4 C25.5 8 20.5 8 17.5 11.4 Z" fill={accentFill} {...outline} />
+            {/* Rectangular Curved Scutum Shield on Left */}
+            <rect x="6.5" y="18.2" width="11.2" height="17.8" rx="1.4" fill={baseFill} {...outline} />
+            <path d="M12.1 18.6 L12.1 35.6 M6.9 27.1 L17.3 27.1" stroke={accentFill} strokeWidth={1.2} />
+            <circle cx="12.1" cy="27.1" r="2.3" fill={faceFill} stroke={stroke} strokeWidth={1.0} />
+          </g>
+        )}
+
+        {/* 25g. DOPPELSOELDNER (Дворучник): Landsknecht Feathered Beret & Zweihänder */}
+        {type === 'doppelsoeldner' && (
+          <g>
+            {/* Tall Zweihänder Greatsword behind right shoulder */}
+            <path d="M35.5 6 L33.5 31" stroke={faceFill} strokeWidth={2.5} strokeLinecap="round" />
+            <path d="M35.5 5.2 L34.2 10 L36.8 10 Z" fill={faceFill} {...outline} strokeWidth={0.9} />
+            <path d="M29.2 26.8 L38.2 25.8" stroke={accentFill} strokeWidth={2.2} strokeLinecap="round" />
+            <path d="M33.5 26.4 L32.8 35" stroke={stroke} strokeWidth={2.1} strokeLinecap="round" />
+            {renderPedestal()}
+            {/* Slashed Landsknecht Doublet */}
+            <path d="M11.5 35 C12.5 26.8 15.8 24 22 24 C28.2 24 31.5 26.8 32.5 35 Z" fill={bodyFill} {...outline} />
+            <path d="M15.2 26 L16.2 33.8 M22 24.4 L22 34.4 M28.8 26 L27.8 33.8" stroke={accentFill} strokeWidth={1.4} />
+            {/* Face & Beard */}
+            <path d="M15.8 14.5 L28.2 14.5 L28.2 23 L15.8 23 Z" fill={faceFill} {...outline} />
+            {renderEyes(22, 17.8, 2.7, true)}
+            <path d="M16 20.6 C18.5 22.8 25.5 22.8 28 20.6 L26.5 25 L17.5 25 Z" fill={hairFill} {...outline} />
+            {/* Wide Landsknecht Beret & Tall Plume */}
+            <path d="M11.8 13.8 C12.8 9.4 31.2 9.4 32.2 13.8 Z" fill={baseFill} {...outline} />
+            <path d="M15.5 10.6 C11 5.5 8 7.5 9.8 12.2 C12 9.8 14.5 9.8 16.5 11 Z" fill={accentFill} {...outline} strokeWidth={0.95} />
+          </g>
+        )}
+
+        {/* 25h. BERSERKER (Берсерк): Wolf-Pelt Brow & Twin Bearded Axes */}
+        {type === 'berserker' && (
+          <g>
+            {/* Left Bearded Axe */}
+            <path d="M9.8 11 L13.6 34.5" stroke={stroke} strokeWidth={2.0} strokeLinecap="round" />
+            <path d="M10.2 10.6 C4.8 9.2 4.2 15.8 8.2 19.8 L11 16 Z" fill={faceFill} {...outline} />
+            {/* Right Bearded Axe */}
+            <path d="M36.2 11 L32.4 34.5" stroke={stroke} strokeWidth={2.0} strokeLinecap="round" />
+            <path d="M35.8 10.6 C41.2 9.2 41.8 15.8 37.8 19.8 L35 16 Z" fill={faceFill} {...outline} />
+            {renderPedestal(true)}
+            {/* Fur Cloak & Broad Chest */}
+            <path d="M12.2 35 C13.2 26.2 16.4 23.6 23 23.6 C29.6 23.6 32.8 26.2 33.8 35 Z" fill={bodyFill} {...outline} />
+            <path d="M13 26.4 L17 29.2 L20 26.6 L23 29.4 L26 26.6 L29 29.2 L33 26.4" stroke={hairFill} strokeWidth={2.0} fill="none" strokeLinejoin="round" />
+            {/* Fierce Face & Braided Beard */}
+            <path d="M16.2 13.8 L29.8 13.8 L29.8 22.8 L16.2 22.8 Z" fill={faceFill} {...outline} />
+            {renderEyes(23, 17, 2.8, true)}
+            <path d="M15.8 19.8 L30.2 19.8 L28 27.2 L23 29.6 L18 27.2 Z" fill={hairFill} {...outline} />
+            {/* Wolf-Pelt Cap with Short Iron Horns */}
+            <path d="M14.8 14 C15.4 8.2 30.6 8.2 31.2 14 Z" fill={baseFill} {...outline} />
+            <path d="M16 10.6 C12.5 8 11.8 5.2 13.8 4.8 C15 6.4 16 8.2 17.4 9.6 Z" fill={faceFill} {...outline} strokeWidth={0.95} />
+            <path d="M30 10.6 C33.5 8 34.2 5.2 32.2 4.8 C31 6.4 30 8.2 28.6 9.6 Z" fill={faceFill} {...outline} strokeWidth={0.95} />
+          </g>
+        )}
+
+        {/* 25i. FIRE THROWER (Смоляник): Masked Alchemical Sapper & Pitch Amphora */}
+        {type === 'fire_thrower' && (
+          <g>
+            {/* Glowing Burning Pitch Amphora raised on Right */}
+            <path d="M32.5 14.5 C32.5 10.5 34.5 7 35.8 5.6 C36.5 8 38.6 10.4 38 14.5 Z" fill="#F29938" stroke={stroke} strokeWidth={1.0} />
+            <path d="M34.2 14 C34.6 11.6 35.5 9.8 36 8.8 C36.6 10.4 37.2 12 36.8 14 Z" fill="#FFF0A8" />
+            <path d="M31 15.8 C31 14 39.2 14 39.2 15.8 L38.6 22.8 C38.6 25 31.6 25 31.6 22.8 Z" fill={baseFill} {...outline} />
+            <path d="M32.2 19.2 L38 19.2" stroke={accentFill} strokeWidth={1.3} />
+            {renderPedestal()}
+            {/* Heavy Leather Apron & Cross-Belt */}
+            <path d="M12.2 35 C13.2 27.2 16 24.4 22.4 24.4 C28.8 24.4 31.6 27.2 32.6 35 Z" fill={bodyFill} {...outline} />
+            <path d="M15 26 L29.4 33.4" stroke={accentFill} strokeWidth={2.0} />
+            {/* Hooded Cowl & Bronze Visor Mask */}
+            <path d="M14.2 15.2 C14.6 8.6 30.2 8.6 30.6 15.2 L29.6 24.2 L15.2 24.2 Z" fill={baseFill} {...outline} />
+            <path d="M16.8 14.8 L28 14.8 L28 22.6 L16.8 22.6 Z" fill={faceFill} {...outline} />
+            <rect x="17.8" y="16.2" width="9.2" height="2.4" rx="1" fill={stroke} />
+            <circle cx="20.2" cy="17.4" r="0.9" fill="#F29938" />
+            <circle cx="24.6" cy="17.4" r="0.9" fill="#F29938" />
+            <path d="M19.5 20.6 L25.3 20.6" stroke={stroke} strokeWidth={1.2} strokeLinecap="round" />
           </g>
         )}
 

@@ -2443,8 +2443,8 @@ function buildDistrictsForProvince(prov: ProvinceDefinition, provIndex: number):
     } else if (tierDiff >= 2 && (seedHash + index) % 5 === 0) {
       const pool: PieceType[] =
         tierDiff >= 3
-          ? ['engineer', 'chariot', 'battering_ram', 'mortar', 'banner_bearer', 'hornblower']
-          : ['engineer', 'chariot', 'banner_bearer', 'hornblower', 'battering_ram'];
+          ? ['engineer', 'chariot', 'battering_ram', 'mortar', 'banner_bearer', 'hornblower', 'heavy_crossbowman', 'arquebusier', 'pikeman', 'cossack_plastun', 'slinger', 'legionary', 'doppelsoeldner', 'berserker', 'fire_thrower']
+          : ['engineer', 'chariot', 'banner_bearer', 'hornblower', 'battering_ram', 'heavy_crossbowman', 'pikeman', 'cossack_plastun', 'slinger', 'legionary', 'doppelsoeldner', 'fire_thrower'];
       extraElites.push(pool[(seedHash + index) % pool.length]);
     }
 

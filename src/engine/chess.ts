@@ -3,11 +3,13 @@ import {
   BOARD_COLS,
   BOARD_ROWS,
   createArchmageSpells,
+  createPackSpells,
   DIGGER_GOLD_REWARD,
   formatCoord,
   getAdventurerLevelStats,
   isFrontline,
   MERCHANT_GOLD_REWARD,
+  NEW_PACK_SPELL_KINDS,
   PIECE_DEFS,
   RANGED_HIT_DC,
   SHIELD_DEFENSE_DC,
@@ -17,12 +19,16 @@ import type {
   BattleBanishedPiece,
   BattleBanner,
   BattleBarricade,
+  BattleDarknessZone,
   BattleFallenSoul,
+  BattleFireZone,
   BattleFortification,
+  BattleIceZone,
   BattleLogEntry,
   BattleMine,
   BattleOutcome,
   BattlePiece,
+  BattleSilenceZone,
   BattleSlowZone,
   BattleState,
   BattleTrap,
@@ -62,10 +68,18 @@ const DIAGONAL_CAPTURING_FRONTLINE = new Set<PieceType>([
   'soldier',
   'light_infantry',
   'shieldbearer',
+  'legionary',
+  'doppelsoeldner',
+  'berserker',
   'stormtrooper',
   'medic',
+  'slinger',
   'archer',
   'crossbowman',
+  'heavy_crossbowman',
+  'arquebusier',
+  'cossack_plastun',
+  'fire_thrower',
   'ranger',
   'arcane_archer',
   'trapper',
@@ -82,10 +96,18 @@ const EN_PASSANT_CAPABLE = new Set<PieceType>([
   'soldier',
   'light_infantry',
   'shieldbearer',
+  'legionary',
+  'doppelsoeldner',
+  'berserker',
   'stormtrooper',
   'medic',
+  'slinger',
   'archer',
   'crossbowman',
+  'heavy_crossbowman',
+  'arquebusier',
+  'cossack_plastun',
+  'fire_thrower',
   'ranger',
   'arcane_archer',
   'trapper',
@@ -101,7 +123,7 @@ function canCastSpellKind(
   nativeType: PieceType,
   kind: SpecialAbilityKind
 ): boolean {
-  if ((p.stunnedTurns ?? 0) > 0) return false;
+  if ((p.stunnedTurns ?? 0) > 0 || (p.panicTurns ?? 0) > 0) return false;
   if (p.type === nativeType && p.specialChargesLeft > 0) return true;
   if (p.type === 'archmage' && (p.archmageSpellsLeft?.[kind] ?? 0) > 0) return true;
   if (p.bonusSpell === kind && (p.bonusSpellChargesLeft ?? 0) > 0) return true;
@@ -197,10 +219,50 @@ function getHillRangeBonus(piece: { r: number; c: number }, hills?: Coord[]): nu
 
 export const SHIELD_WALL_TYPES = new Set<PieceType>([
   'shieldbearer',
+  'legionary',
+  'pikeman',
   'soldier',
   'halberdier',
   'foot_guard',
 ]);
+
+export const PIKE_WALL_CAVALRY_TYPES = new Set<PieceType>([
+  'knight',
+  'xiangqi_horse',
+  'camel_rider',
+  'jaeger_rider',
+  'dragoon',
+  'chariot',
+  'dragon_horse',
+  'nightrider',
+  'mameluke',
+  'battering_ram',
+]);
+
+export function getPikemanDefenseDC(pieces: BattlePiece[], pikeman: BattlePiece): number {
+  const isBraced = pieces.some(
+    (ally) =>
+      ally.side === pikeman.side &&
+      ally.uid !== pikeman.uid &&
+      (ally.stunnedTurns ?? 0) === 0 &&
+      (ally.type === 'pikeman' || ally.type === 'shieldbearer') &&
+      Math.abs(ally.r - pikeman.r) + Math.abs(ally.c - pikeman.c) === 1
+  );
+  return isBraced ? 14 : 12;
+}
+
+export function isLegionaryTestudoProtected(pieces: BattlePiece[], unit: BattlePiece): boolean {
+  if (unit.type !== 'legionary' || unit.shieldBroken || (unit.stunnedTurns ?? 0) > 0) return false;
+  return pieces.some(
+    (ally) =>
+      ally.side === unit.side &&
+      ally.uid !== unit.uid &&
+      ally.type === 'legionary' &&
+      !ally.shieldBroken &&
+      (ally.stunnedTurns ?? 0) === 0 &&
+      Math.abs(ally.r - unit.r) + Math.abs(ally.c - unit.c) === 1
+  );
+}
 
 export function getAuraRadius(
   piece: BattlePiece,
@@ -554,6 +616,103 @@ function tickSlowZonesOnTurnEnd(slowZones?: BattleSlowZone[]): BattleSlowZone[] 
     .filter((s) => s.turnsLeft > 0);
 }
 
+export const FIRE_DC = 12;
+export const FEAR_DC = 12;
+export const SOUL_LINK_DC = 11;
+export const EARTHQUAKE_DC = 12;
+export const HOLY_PURGE_DC = 14;
+
+function tickFireZonesOnTurnEnd(fireZones?: BattleFireZone[]): BattleFireZone[] {
+  if (!fireZones || fireZones.length === 0) return [];
+  return fireZones
+    .map((f) => ({ ...f, turnsLeft: f.turnsLeft - 1 }))
+    .filter((f) => f.turnsLeft > 0);
+}
+
+function tickCellZones<T extends { turnsLeft: number }>(zones?: T[]): T[] {
+  if (!zones || zones.length === 0) return [];
+  return zones
+    .map((z) => ({ ...z, turnsLeft: z.turnsLeft - 1 }))
+    .filter((z) => z.turnsLeft > 0);
+}
+
+export function isSilencedByZone(
+  p: { r: number; c: number },
+  silenceZones?: BattleSilenceZone[]
+): boolean {
+  if (!silenceZones || silenceZones.length === 0) return false;
+  return silenceZones.some((z) => Math.abs(z.r - p.r) <= 1 && Math.abs(z.c - p.c) <= 1);
+}
+
+export function isInDarknessZone(
+  sq: Coord,
+  darknessZones?: BattleDarknessZone[]
+): boolean {
+  if (!darknessZones || darknessZones.length === 0) return false;
+  return darknessZones.some((z) => Math.abs(z.r - sq.r) <= 1 && Math.abs(z.c - sq.c) <= 1);
+}
+
+export function isLineBlockedByDarkness(
+  from: Coord,
+  to: Coord,
+  darknessZones?: BattleDarknessZone[]
+): boolean {
+  if (!darknessZones || darknessZones.length === 0) return false;
+  const steps = Math.max(Math.abs(to.r - from.r), Math.abs(to.c - from.c));
+  if (steps === 0) return isInDarknessZone(from, darknessZones);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const r = Math.round(from.r + (to.r - from.r) * t);
+    const c = Math.round(from.c + (to.c - from.c) * t);
+    if (isInDarknessZone({ r, c }, darknessZones)) return true;
+  }
+  return false;
+}
+
+function frailtyMod(p: BattlePiece): number {
+  return (p.frailtyTurns ?? 0) > 0 ? -3 : 0;
+}
+
+export function canCastNewPackSpell(
+  state: BattleState,
+  p: BattlePiece,
+  kind: SpecialAbilityKind
+): boolean {
+  if ((p.stunnedTurns ?? 0) > 0 || (p.panicTurns ?? 0) > 0) return false;
+  if (isSilencedByZone(p, state.silenceZones)) return false;
+  if ((p.packSpellsLeft?.[kind] ?? 0) > 0) return true;
+  if (p.type === 'archmage' && (p.archmageSpellsLeft?.[kind] ?? 0) > 0) return true;
+  if (p.bonusSpell === kind && (p.bonusSpellChargesLeft ?? 0) > 0) return true;
+  return false;
+}
+
+function consumeNewPackSpell(p: BattlePiece, kind: SpecialAbilityKind): BattlePiece {
+  const nativeLeft = p.packSpellsLeft?.[kind] ?? 0;
+  if (nativeLeft > 0) {
+    return {
+      ...p,
+      packSpellsLeft: {
+        ...p.packSpellsLeft,
+        [kind]: Math.max(0, nativeLeft - 1),
+      },
+    };
+  }
+  if (p.type === 'archmage') {
+    const cur = p.archmageSpellsLeft?.[kind] ?? 0;
+    return {
+      ...p,
+      archmageSpellsLeft: {
+        ...p.archmageSpellsLeft,
+        [kind]: Math.max(0, cur - 1),
+      },
+    };
+  }
+  if (p.bonusSpell === kind) {
+    return { ...p, bonusSpellChargesLeft: Math.max(0, (p.bonusSpellChargesLeft ?? 0) - 1) };
+  }
+  return p;
+}
+
 export const MIRROR_IMAGE_MAX_ROLL = 12;
 
 function tryMirrorImageBlock(
@@ -740,11 +899,13 @@ function deployArmy(rawUnits: RawDeployUnit[], side: Side): BattlePiece[] {
       mirrorImageChargesLeft: u.type === 'illusionist' ? 2 : undefined,
       banishmentChargesLeft: u.type === 'rift_mage' ? 1 : undefined,
       archmageSpellsLeft: u.type === 'archmage' ? createArchmageSpells() : undefined,
+      packSpellsLeft: createPackSpells(u.type),
       bonusSpell:
         u.type === 'adventurer' && u.level >= 8 ? u.adventurerBonusSpell : undefined,
       bonusSpellChargesLeft: advStats ? advStats.bonusSpellCharges : undefined,
       hornMode: u.type === 'hornblower' ? 'defense' : undefined,
       mortarMovedLastTurn: u.type === 'mortar' ? false : undefined,
+      entrenched: u.type === 'heavy_crossbowman' ? false : undefined,
     });
     used.add(key(r, c));
   };
@@ -1051,10 +1212,15 @@ export function isSquareAttacked(
       case 'pawn':
       case 'light_infantry':
       case 'shieldbearer':
+      case 'legionary':
       case 'stormtrooper':
       case 'medic':
+      case 'slinger':
       case 'archer':
       case 'crossbowman':
+      case 'arquebusier':
+      case 'cossack_plastun':
+      case 'fire_thrower':
       case 'ranger':
       case 'arcane_archer':
       case 'trapper':
@@ -1063,6 +1229,20 @@ export function isSquareAttacked(
       case 'stone_pawn':
       case 'iron_pawn':
         if (dr === dir && adc === 1) return true;
+        break;
+      case 'heavy_crossbowman':
+        if (!p.entrenched && dr === dir && adc === 1) return true;
+        break;
+      case 'pikeman':
+        if (dr === dir && dc === 0) return true;
+        if (
+          dr === dir * 2 &&
+          dc === 0 &&
+          grid[p.r + dir]?.[p.c] === null &&
+          !barricadeMap.has(`${p.r + dir},${p.c}`)
+        ) {
+          return true;
+        }
         break;
       case 'builder':
         // Cannot capture and cannot give check
@@ -1077,6 +1257,8 @@ export function isSquareAttacked(
         if (dr === dir && dc === 0) return true;
         break;
       case 'soldier':
+      case 'doppelsoeldner':
+      case 'berserker':
         if (dr === dir && adc <= 1) return true;
         break;
       case 'spearman':
@@ -1534,6 +1716,7 @@ export function generatePseudoLegalMovesForPiece(
   p: BattlePiece
 ): ChessMove[] {
   if ((p.stunnedTurns ?? 0) > 0) return [];
+  if (p.type === 'heavy_crossbowman' && p.entrenched) return [];
   const moves: ChessMove[] = [];
   const enemy = oppositeSide(p.side);
   const barricadeMap = buildBarricadeMap(state.barricades);
@@ -1593,7 +1776,7 @@ export function generatePseudoLegalMovesForPiece(
       const nr = p.r + dir * s;
       if (!inBounds(nr, p.c) || grid[nr][p.c] !== null || barricadeMap.has(`${nr},${p.c}`)) break;
       moves.push({ from: { r: p.r, c: p.c }, to: { r: nr, c: p.c }, pieceUid: p.uid });
-      if (unbridgedRivers.has(`${nr},${p.c}`)) break;
+      if (unbridgedRivers.has(`${nr},${p.c}`) && p.type !== 'cossack_plastun') break;
     }
 
     if (canCap && DIAGONAL_CAPTURING_FRONTLINE.has(p.type)) {
@@ -1626,7 +1809,12 @@ export function generatePseudoLegalMovesForPiece(
       }
     }
 
-    if (p.type === 'swordsman' || p.type === 'soldier') {
+    if (
+      p.type === 'swordsman' ||
+      p.type === 'soldier' ||
+      p.type === 'doppelsoeldner' ||
+      p.type === 'berserker'
+    ) {
       const nr = p.r + dir;
       if (inBounds(nr, p.c)) {
         const occ = grid[nr][p.c];
@@ -1639,7 +1827,19 @@ export function generatePseudoLegalMovesForPiece(
       }
     }
 
-    if (p.type === 'spearman') {
+    if (p.type === 'spearman' || p.type === 'pikeman') {
+      if (p.type === 'pikeman') {
+        const adjR = p.r + dir;
+        if (inBounds(adjR, p.c)) {
+          const occ1 = grid[adjR][p.c];
+          const bar1 = barricadeMap.get(`${adjR},${p.c}`);
+          if (occ1 && occ1.side === enemy) {
+            moves.push({ from: { r: p.r, c: p.c }, to: { r: adjR, c: p.c }, pieceUid: p.uid, capturedUid: occ1.uid });
+          } else if (!occ1 && bar1 && bar1.side === enemy) {
+            moves.push({ from: { r: p.r, c: p.c }, to: { r: adjR, c: p.c }, pieceUid: p.uid, destroyBarricadeId: bar1.id });
+          }
+        }
+      }
       const midR = p.r + dir;
       const nr = p.r + dir * 2;
       if (inBounds(nr, p.c) && grid[midR][p.c] === null && !barricadeMap.has(`${midR},${p.c}`)) {
@@ -2470,6 +2670,7 @@ export function generateLegalMovesForPiece(
   const legal: ChessMove[] = [];
   for (const m of pseudo) {
     if (m.capturedUid) {
+      if ((piece.panicTurns ?? 0) > 0) continue;
       const cap = state.pieces.find((p) => p.uid === m.capturedUid);
       if (cap && (cap.isLeader || (cap.invisibleTurns ?? 0) > 0)) continue;
     }
@@ -2603,7 +2804,12 @@ export function hasAnyLegalRevive(state: BattleState, side: Side): boolean {
 
 export function getRangedTargets(state: BattleState, shooterUid: string): Coord[] {
   const shooter = state.pieces.find((p) => p.uid === shooterUid);
-  if (!shooter || shooter.rangedAttacksLeft <= 0 || (shooter.stunnedTurns ?? 0) > 0) return [];
+  if (!shooter || shooter.rangedAttacksLeft <= 0 || (shooter.stunnedTurns ?? 0) > 0 || (shooter.panicTurns ?? 0) > 0) return [];
+  if (shooter.type === 'heavy_crossbowman' && !shooter.entrenched) return [];
+  if (shooter.type === 'arquebusier' && (shooter.reloadingTurns ?? 0) > 0) return [];
+  if (shooter.type === 'arquebusier' && isSilencedByZone(shooter, state.silenceZones)) return [];
+  if (shooter.type === 'cossack_plastun' && isSilencedByZone(shooter, state.silenceZones)) return [];
+  if (shooter.type === 'fire_thrower') return [];
   if (isSlowedByZone(shooter, state.slowZones)) return [];
   const baseRange = PIECE_DEFS[shooter.type].rangedRange ?? 0;
   if (baseRange <= 0) return [];
@@ -2623,12 +2829,16 @@ export function getRangedTargets(state: BattleState, shooterUid: string): Coord[
     state.fortifications
   );
   const enemy = oppositeSide(shooter.side);
+  const canPierceEntrench =
+    shooter.type === 'arquebusier' || shooter.type === 'slinger' || shooter.type === 'legionary';
   const targets: Coord[] = [];
 
   for (const target of state.pieces) {
     if (target.side !== enemy || target.isLeader || (target.invisibleTurns ?? 0) > 0) continue;
+    if (target.type === 'heavy_crossbowman' && target.entrenched && !canPierceEntrench) continue;
     const dist = Math.max(Math.abs(target.r - shooter.r), Math.abs(target.c - shooter.c));
     if (dist === 0 || dist > range) continue;
+    if (isLineBlockedByDarkness({ r: shooter.r, c: shooter.c }, { r: target.r, c: target.c }, state.darknessZones)) continue;
 
     if (!inCheckNow) {
       targets.push({ r: target.r, c: target.c });
@@ -2695,29 +2905,66 @@ function resolveProjectileStrike(
   const grid = buildBoardGrid(state.pieces);
   const barricadeMap = buildBarricadeMap(state.barricades);
   const targetOnHill = isPieceOnHill(target, state.hills);
-  const targetShieldWall = isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c);
-  const effectiveRangedDC = RANGED_HIT_DC + (targetOnHill ? 2 : 0) + (targetShieldWall ? 3 : 0);
+  const targetFrailty = (target.frailtyTurns ?? 0) > 0;
+  const targetShieldWall =
+    !targetFrailty && isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c);
+  const targetTestudo = !targetFrailty && isLegionaryTestudoProtected(state.pieces, target);
+  const ignoresShields = mode === 'ranged' && shooter.type === 'arquebusier';
+  const isSlingerShot = mode === 'ranged' && shooter.type === 'slinger';
+  const isCossackShot = mode === 'ranged' && shooter.type === 'cossack_plastun';
+  const isPilumShot = mode === 'ranged' && shooter.type === 'legionary';
+  const effectiveRangedDC =
+    RANGED_HIT_DC +
+    (targetOnHill ? 2 : 0) +
+    ((targetShieldWall || targetTestudo) && !ignoresShields ? 3 : 0);
   const shooterAtkBonus =
     getBannerD20Modifier(state, shooter) +
+    frailtyMod(shooter) +
     (hasHornAuraMode(state.pieces, shooter, 'attack', state.hills, state.fortifications) ? 2 : 0);
   const targetDefBonus =
     getBannerD20Modifier(state, target) +
+    frailtyMod(target) +
     (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
   const hitRoll = mode === 'ranged' ? rollD20() + shooterAtkBonus : 20;
   const didHit = mode === 'magic_arrow' || hitRoll >= effectiveRangedDC;
-  const shieldRoll = didHit && target.type === 'shieldbearer' ? rollD20() + targetDefBonus : null;
+  const isEntrenchedCrossbow =
+    target.type === 'heavy_crossbowman' && Boolean(target.entrenched) && !target.shieldBroken;
+  const paviseAutoBlocked =
+    didHit &&
+    !ignoresShields &&
+    !isSlingerShot &&
+    !isPilumShot &&
+    isEntrenchedCrossbow &&
+    mode === 'ranged';
+  const paviseRoll =
+    didHit && !ignoresShields && !isPilumShot && !paviseAutoBlocked && isEntrenchedCrossbow
+      ? rollD20() + targetDefBonus
+      : null;
+  const paviseBlocked =
+    paviseAutoBlocked || (paviseRoll !== null && paviseRoll >= SHIELD_DEFENSE_DC);
+  const shieldRoll =
+    didHit &&
+    !ignoresShields &&
+    !isSlingerShot &&
+    !isPilumShot &&
+    !paviseBlocked &&
+    target.type === 'shieldbearer' &&
+    !target.shieldBroken
+      ? rollD20() + targetDefBonus
+      : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
-  const sanctuaryRoll = didHit && !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
+  const sanctuaryRoll =
+    didHit && !paviseBlocked && !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
   const sanctuaryBlocked = sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC;
   const mirrorRes =
-    didHit && !shieldBlocked && !sanctuaryBlocked
+    didHit && !paviseBlocked && !shieldBlocked && !sanctuaryBlocked
       ? tryMirrorImageBlock(target, recordLog)
       : { blocked: false, roll: null };
   const mirrorBlocked = mirrorRes.blocked;
   const mirrorRoll = mirrorRes.roll;
 
   const targetFort =
-    didHit && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked
+    didHit && !paviseBlocked && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked
       ? (state.fortifications ?? []).find(
           (f) => f.r === target.r && f.c === target.c && f.side === target.side
         )
@@ -2732,6 +2979,9 @@ function resolveProjectileStrike(
   let retreatCoord: Coord | null = null;
   let didDamageArmor = false;
   let didCapture = false;
+  let didBreakShield = false;
+  let slingDisrupt: 'none' | 'entrench' | 'mortar' | 'stun' = 'none';
+  const shotDamage = (ignoresShields ? 2 : 1) + (targetFrailty ? 1 : 0);
 
   const targetWardSuppressed = isInInquisitorAura(
     state.pieces,
@@ -2741,23 +2991,70 @@ function resolveProjectileStrike(
     state.fortifications
   );
 
-  if (didHit && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked && !didFortBlock) {
-    if ((target.wardsLeft ?? 0) > 0 && !targetWardSuppressed) {
-      retreatCoord = findWardRetreatSquare(grid, barricadeMap, target);
-      if (retreatCoord) {
-        didRetreat = true;
-        usedWardRetreat = true;
+  if (didHit && !paviseBlocked && !shieldBlocked && !sanctuaryBlocked && !mirrorBlocked && !didFortBlock) {
+    if (isPilumShot && ((target.type === 'shieldbearer' && !target.shieldBroken) || isEntrenchedCrossbow)) {
+      didBreakShield = true;
+    } else if (isSlingerShot && isEntrenchedCrossbow) {
+      slingDisrupt = 'entrench';
+    } else if (isSlingerShot && target.type === 'mortar') {
+      slingDisrupt = 'mortar';
+    } else if (
+      isSlingerShot &&
+      target.type !== 'berserker' &&
+      ((target.hitsLeft ?? 1) > 1 || target.type === 'shieldbearer')
+    ) {
+      slingDisrupt = 'stun';
+    } else {
+      if ((target.wardsLeft ?? 0) > 0 && !targetWardSuppressed) {
+        retreatCoord = findWardRetreatSquare(grid, barricadeMap, target);
+        if (retreatCoord) {
+          didRetreat = true;
+          usedWardRetreat = true;
+        }
+      } else if (!ignoresShields && !targetFrailty && target.retreatsLeft > 0) {
+        retreatCoord = findShieldRetreatSquare(grid, barricadeMap, target);
+        if (retreatCoord) didRetreat = true;
       }
-    } else if (target.retreatsLeft > 0) {
-      retreatCoord = findShieldRetreatSquare(grid, barricadeMap, target);
-      if (retreatCoord) didRetreat = true;
-    }
 
-    if (!didRetreat) {
-      if ((target.hitsLeft ?? 1) > 1) {
-        didDamageArmor = true;
-      } else {
-        didCapture = true;
+      if (!didRetreat) {
+        if ((target.hitsLeft ?? 1) > shotDamage) {
+          didDamageArmor = true;
+        } else {
+          didCapture = true;
+        }
+      }
+    }
+  }
+
+  let cossackRetreatCoord: Coord | null = null;
+  if (isCossackShot) {
+    const br = shooter.r - forwardDir(shooter.side);
+    const bc = shooter.c;
+    if (inBounds(br, bc) && grid[br][bc] === null && !barricadeMap.has(`${br},${bc}`)) {
+      const simPieces = state.pieces
+        .filter((p) => !(didCapture && p.uid === target.uid))
+        .map((p) => {
+          if (p.uid === shooter.uid) return { ...p, r: br, c: bc };
+          if (p.uid === target.uid && didRetreat && retreatCoord) {
+            return { ...p, r: retreatCoord.r, c: retreatCoord.c };
+          }
+          return p;
+        });
+      const simGrid = buildBoardGrid(simPieces);
+      if (
+        !isKingInCheck(
+          simGrid,
+          simPieces,
+          shooter.side,
+          state.barricades,
+          state.webZones,
+          state.slowZones,
+          state.rivers,
+          state.bridges,
+          nextFortifications
+        )
+      ) {
+        cossackRetreatCoord = { r: br, c: bc };
       }
     }
   }
@@ -2768,7 +3065,14 @@ function resolveProjectileStrike(
   for (const p of state.pieces) {
     if (p.uid === shooter.uid) {
       if (mode === 'ranged') {
-        nextPieces.push({ ...p, rangedAttacksLeft: p.rangedAttacksLeft - 1 });
+        nextPieces.push({
+          ...p,
+          r: cossackRetreatCoord ? cossackRetreatCoord.r : p.r,
+          c: cossackRetreatCoord ? cossackRetreatCoord.c : p.c,
+          hasMoved: cossackRetreatCoord ? true : p.hasMoved,
+          rangedAttacksLeft: p.rangedAttacksLeft - 1,
+          reloadingTurns: ignoresShields ? 2 : p.reloadingTurns,
+        });
       } else if (p.type === 'archmage') {
         nextPieces.push(consumeSpellCharge(p, 'arcane_archer', 'magic_arrow'));
       } else {
@@ -2779,6 +3083,30 @@ function resolveProjectileStrike(
         nextPieces.push(p);
       } else if (mirrorBlocked) {
         nextPieces.push(consumeMirrorImage(p));
+      } else if (didBreakShield) {
+        nextPieces.push({
+          ...p,
+          shieldBroken: true,
+          retreatsLeft: 0,
+          entrenched: p.type === 'heavy_crossbowman' ? false : p.entrenched,
+        });
+      } else if (slingDisrupt === 'entrench') {
+        nextPieces.push({
+          ...p,
+          entrenched: false,
+          stunnedTurns: Math.max(p.stunnedTurns ?? 0, 2),
+        });
+      } else if (slingDisrupt === 'mortar') {
+        nextPieces.push({
+          ...p,
+          mortarMovedLastTurn: true,
+          stunnedTurns: Math.max(p.stunnedTurns ?? 0, 2),
+        });
+      } else if (slingDisrupt === 'stun') {
+        nextPieces.push({
+          ...p,
+          stunnedTurns: Math.max(p.stunnedTurns ?? 0, 2),
+        });
       } else if (didRetreat && retreatCoord) {
         nextPieces.push({
           ...p,
@@ -2789,7 +3117,7 @@ function resolveProjectileStrike(
           retreatsLeft: !usedWardRetreat ? Math.max(0, p.retreatsLeft - 1) : p.retreatsLeft,
         });
       } else if (didDamageArmor) {
-        nextPieces.push({ ...p, hitsLeft: (p.hitsLeft ?? 1) - 1 });
+        nextPieces.push({ ...p, hitsLeft: Math.max(1, (p.hitsLeft ?? 1) - shotDamage) });
       } else if (didCapture) {
         if (!p.isSummon) nextCaptured.push({ ...p });
       } else {
@@ -2811,28 +3139,44 @@ function resolveProjectileStrike(
     const shotName = mode === 'magic_arrow' ? 'випускає Магічну стрілу' : 'стріляє';
     const rollNote = mode === 'ranged' ? ` (d20:${hitRoll})` : '';
     const hillNote =
-      targetOnHill && targetShieldWall
-        ? ' (пагорб + стіна щитів)'
+      targetOnHill && (targetShieldWall || targetTestudo)
+        ? ' (пагорб + стрій)'
         : targetOnHill
           ? ' (укриття пагорба)'
-          : targetShieldWall
-            ? ' (стіна щитів +3)'
-            : '';
+          : targetTestudo
+            ? ' (черепаха +3)'
+            : targetShieldWall
+              ? ' (стіна щитів +3)'
+              : '';
 
+    const cossackNote = cossackRetreatCoord
+      ? ` і відходить на ${formatCoord(cossackRetreatCoord.r, cossackRetreatCoord.c)}`
+      : '';
+    const pierceTag = ignoresShields ? ' (бронебійний)' : isPilumShot ? ' (пілум)' : '';
     if (!didHit) {
       nextLog.unshift({
         id: nextLogId++,
         turn: state.turnNumber,
         side: shooter.side,
-        text: `${actor} стріляє у ${tDef.name} (${fromStr} → ${toStr}): d20 [${hitRoll}] < ${effectiveRangedDC}${hillNote} — промах!`,
+        text: `${actor} стріляє у ${tDef.name} (${fromStr} → ${toStr}): d20 [${hitRoll}] < ${effectiveRangedDC}${hillNote} — промах${cossackNote}!`,
         tone: 'neutral',
+      });
+    } else if (paviseBlocked) {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: target.side,
+        text: paviseAutoBlocked
+          ? `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але окопаний ${tDef.name} прикривається павезою й відбиває постріл${cossackNote}!`
+          : `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але окопаний ${tDef.name} кидає d20 [${paviseRoll}] ≥ ${SHIELD_DEFENSE_DC} і відбиває стрілу павезою${cossackNote}!`,
+        tone: 'special',
       });
     } else if (shieldBlocked && shieldRoll !== null) {
       nextLog.unshift({
         id: nextLogId++,
         turn: state.turnNumber,
         side: target.side,
-        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але ${tDef.name} кидає d20 [${shieldRoll}] ≥ ${SHIELD_DEFENSE_DC} і відбиває стрілу щитом!`,
+        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але ${tDef.name} кидає d20 [${shieldRoll}] ≥ ${SHIELD_DEFENSE_DC} і відбиває стрілу щитом${cossackNote}!`,
         tone: 'special',
       });
     } else if (sanctuaryBlocked && sanctuaryRoll !== null) {
@@ -2840,7 +3184,7 @@ function resolveProjectileStrike(
         id: nextLogId++,
         turn: state.turnNumber,
         side: target.side,
-        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але Святилище (d20 [${sanctuaryRoll}] < ${SANCTUARY_DC}) захищає ${tDef.name}!`,
+        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але Святилище (d20 [${sanctuaryRoll}] < ${SANCTUARY_DC}) захищає ${tDef.name}${cossackNote}!`,
         tone: 'special',
       });
     } else if (mirrorBlocked && mirrorRoll !== null) {
@@ -2848,7 +3192,7 @@ function resolveProjectileStrike(
         id: nextLogId++,
         turn: state.turnNumber,
         side: target.side,
-        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але влучає у дзеркального двійника ${tDef.name} (d20 [${mirrorRoll}] ≤ ${MIRROR_IMAGE_MAX_ROLL})!`,
+        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але влучає у дзеркального двійника ${tDef.name} (d20 [${mirrorRoll}] ≤ ${MIRROR_IMAGE_MAX_ROLL})${cossackNote}!`,
         tone: 'special',
       });
     } else if (didFortBlock) {
@@ -2856,7 +3200,29 @@ function resolveProjectileStrike(
         id: nextLogId++,
         turn: state.turnNumber,
         side: target.side,
-        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але редут поглинає постріл і руйнується, рятуючи ${tDef.name}!`,
+        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але редут поглинає постріл і руйнується, рятуючи ${tDef.name}${cossackNote}!`,
+        tone: 'special',
+      });
+    } else if (didBreakShield) {
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: shooter.side,
+        text: `${actor} метає пілум${rollNote} (${fromStr} → ${toStr}) у ${tDef.name} і НАЗАВЖДИ ламає ${target.type === 'heavy_crossbowman' ? 'павезу й окоп' : 'щит'}!`,
+        tone: 'special',
+      });
+    } else if (slingDisrupt !== 'none') {
+      const disruptText =
+        slingDisrupt === 'entrench'
+          ? 'збиває окоп і приголомшує на 1 хід'
+          : slingDisrupt === 'mortar'
+            ? 'розхитує лафет і приголомшує на 1 хід'
+            : 'приголомшує на 1 хід';
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: shooter.side,
+        text: `${actor} влучає каменем із пращі${rollNote} (${fromStr} → ${toStr}) у ${tDef.name}: ${disruptText}!`,
         tone: 'special',
       });
     } else if (didRetreat && retreatCoord) {
@@ -2865,16 +3231,16 @@ function resolveProjectileStrike(
         id: nextLogId++,
         turn: state.turnNumber,
         side: target.side,
-        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але ${tDef.name} ${reason} на ${formatCoord(retreatCoord.r, retreatCoord.c)}!`,
+        text: `${actor} ${shotName}${rollNote} (${fromStr} → ${toStr}), але ${tDef.name} ${reason} на ${formatCoord(retreatCoord.r, retreatCoord.c)}${cossackNote}!`,
         tone: 'special',
       });
     } else if (didDamageArmor) {
-      const leftHits = (target.hitsLeft ?? 1) - 1;
+      const leftHits = Math.max(1, (target.hitsLeft ?? 1) - shotDamage);
       nextLog.unshift({
         id: nextLogId++,
         turn: state.turnNumber,
         side: shooter.side,
-        text: `${actor} влучає${rollNote} у ${tDef.name} (${fromStr} ⌖ ${toStr}) — броня тримається (лишилось ударів: ${leftHits}).`,
+        text: `${actor} влучає${rollNote}${pierceTag} у ${tDef.name} (${fromStr} ⌖ ${toStr}) — броня тримається (лишилось ударів: ${leftHits})${cossackNote}.`,
         tone: 'special',
       });
     } else {
@@ -2883,7 +3249,7 @@ function resolveProjectileStrike(
         id: nextLogId++,
         turn: state.turnNumber,
         side: shooter.side,
-        text: `${actor} ${mode === 'magic_arrow' ? 'вражає Магічною стрілою' : 'влучає пострілом'} ${tDef.name}${rollNote} (${fromStr} ⌖ ${toStr})${vanishSuffix}.`,
+        text: `${actor} ${mode === 'magic_arrow' ? 'вражає Магічною стрілою' : 'влучає пострілом'}${pierceTag} ${tDef.name}${rollNote} (${fromStr} ⌖ ${toStr})${vanishSuffix}${cossackNote}.`,
         tone: 'capture',
       });
     }
@@ -2908,6 +3274,20 @@ function resolveProjectileStrike(
     }
   }
 
+  let finalPieces = nextPieces;
+  let finalCaptured = nextCaptured;
+  let finalLog = nextLog;
+  let finalLogId = nextLogId;
+  let soulLinkEnemyKills = 0;
+  if ((didCapture || didDamageArmor || usedWardRetreat) && target.soulLinkUid && (target.soulLinkTurns ?? 0) > 0) {
+    const sl = triggerSoulLink(target, finalPieces, finalCaptured, finalLog, finalLogId, state.turnNumber, recordLog);
+    finalPieces = sl.pieces;
+    finalCaptured = sl.captured;
+    finalLog = sl.log;
+    finalLogId = sl.nextLogId;
+    soulLinkEnemyKills = sl.extraEnemyKills;
+  }
+
   const nextSide = oppositeSide(state.turn);
   const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
 
@@ -2915,8 +3295,8 @@ function resolveProjectileStrike(
     ...state,
     turn: nextSide,
     turnNumber: nextTurnNumber,
-    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
-    captured: nextCaptured,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(finalPieces, state.turn), state.turn, nextSide),
+    captured: finalCaptured,
     fortifications: nextFortifications,
     droppedBanners: nextDroppedBanners,
     nextSummonSeq: nextSeq,
@@ -2927,11 +3307,12 @@ function resolveProjectileStrike(
       kind: didRetreat ? 'retreat' : mode === 'magic_arrow' || mirrorBlocked || didFortBlock ? 'spell' : 'ranged',
     },
     inCheck: null,
-    log: nextLog,
-    nextLogId,
+    log: finalLog,
+    nextLogId: finalLogId,
     retreatsTriggered: state.retreatsTriggered + (didRetreat && target.side === 'player' ? 1 : 0),
-    enemyCapturedCount: state.enemyCapturedCount + (didCapture && target.side === 'enemy' ? 1 : 0),
-    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    enemyCapturedCount:
+      state.enemyCapturedCount + (didCapture && target.side === 'enemy' ? 1 : 0) + soulLinkEnemyKills,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(finalPieces, state.turn),
     webZones: tickWebZonesOnTurnEnd(state.webZones),
     halfMoveClock: 0,
   };
@@ -2984,7 +3365,7 @@ export function getMagicArrowTargets(state: BattleState, archerUid: string): Coo
     (archer.stunnedTurns ?? 0) === 0 &&
     (canCastSpellKind(archer, 'arcane_archer', 'magic_arrow') ||
       (archer.type === 'adventurer' && archer.specialChargesLeft > 0));
-  if (!archer || !canMagicArrow) {
+  if (!archer || !canMagicArrow || isSilencedByZone(archer, state.silenceZones)) {
     return [];
   }
   const range = (PIECE_DEFS[archer.type].rangedRange ?? 4) + getHillRangeBonus(archer, state.hills);
@@ -2999,6 +3380,7 @@ export function getMagicArrowTargets(state: BattleState, archerUid: string): Coo
     if (target.side !== enemy || target.isLeader || (target.invisibleTurns ?? 0) > 0) continue;
     const dist = Math.max(Math.abs(target.r - archer.r), Math.abs(target.c - archer.c));
     if (dist === 0 || dist > range) continue;
+    if (isLineBlockedByDarkness({ r: archer.r, c: archer.c }, { r: target.r, c: target.c }, state.darknessZones)) continue;
 
     if (!inCheckNow) {
       targets.push({ r: target.r, c: target.c });
@@ -3503,7 +3885,10 @@ export function applyMagicBolts(
   const targetDefBonus =
     getBannerD20Modifier(state, target) +
     (hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ? 2 : 0);
-  const shieldRoll = target.type === 'shieldbearer' ? rollD20() + targetDefBonus : null;
+  const shieldRoll =
+    target.type === 'shieldbearer' && !target.shieldBroken
+      ? rollD20() + targetDefBonus
+      : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
   const sanctuaryRoll = !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
   const sanctuaryBlocked = sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC;
@@ -4167,7 +4552,7 @@ export function getEngineerReloadTargets(state: BattleState, engineerUid: string
       continue;
     }
     const maxArrows = PIECE_DEFS[p.type].maxRangedAttacks ?? 0;
-    if (maxArrows > 0 && p.rangedAttacksLeft < maxArrows) {
+    if (maxArrows > 0 && (p.rangedAttacksLeft < maxArrows || (p.reloadingTurns ?? 0) > 0)) {
       targets.push({ r: p.r, c: p.c });
     }
   }
@@ -4202,8 +4587,9 @@ export function applyEngineerReload(
       }
       const maxArrows = PIECE_DEFS[p.type].maxRangedAttacks ?? 0;
       const nextArrows = Math.min(maxArrows, p.rangedAttacksLeft + 1);
-      reloadDesc = `поповнює боєкомплект ${PIECE_DEFS[p.type].name} (${nextArrows}/${maxArrows})`;
-      return { ...p, rangedAttacksLeft: nextArrows };
+      const clearedReload = (p.reloadingTurns ?? 0) > 0 ? ' і завершує перезарядку' : '';
+      reloadDesc = `поповнює боєкомплект ${PIECE_DEFS[p.type].name} (${nextArrows}/${maxArrows})${clearedReload}`;
+      return { ...p, rangedAttacksLeft: nextArrows, reloadingTurns: undefined };
     }
     return p;
   });
@@ -4253,7 +4639,9 @@ export function getMortarShellTargets(state: BattleState, mortarUid: string): Co
     !mortar ||
     mortar.type !== 'mortar' ||
     (mortar.stunnedTurns ?? 0) > 0 ||
+    (mortar.panicTurns ?? 0) > 0 ||
     mortar.specialChargesLeft <= 0 ||
+    isSilencedByZone(mortar, state.silenceZones) ||
     !isMortarBraced(state, mortar)
   ) {
     return [];
@@ -4577,6 +4965,269 @@ export function applyToggleHornRhythm(
   return completeTurnState(nextState, state.turn, recordLog);
 }
 
+// ---------- HEAVY CROSSBOWMAN: TOGGLE ENTRENCH (PAVISE DEFENSE + RANGED MODE) ----------
+
+export function canToggleEntrench(state: BattleState, unitUid: string): boolean {
+  const unit = state.pieces.find((p) => p.uid === unitUid);
+  if (
+    !unit ||
+    unit.type !== 'heavy_crossbowman' ||
+    unit.shieldBroken ||
+    (unit.stunnedTurns ?? 0) > 0
+  ) {
+    return false;
+  }
+  const grid = buildBoardGrid(state.pieces);
+  return !isKingInCheck(
+    grid,
+    state.pieces,
+    unit.side,
+    state.barricades,
+    state.webZones,
+    state.slowZones,
+    state.rivers,
+    state.bridges,
+    state.fortifications
+  );
+}
+
+export function applyToggleEntrench(
+  state: BattleState,
+  unitUid: string,
+  recordLog = true
+): BattleState {
+  const unit = state.pieces.find((p) => p.uid === unitUid);
+  if (!unit || !canToggleEntrench(state, unitUid)) return state;
+  const nextEntrenched = !unit.entrenched;
+
+  const nextPieces = state.pieces.map((p) =>
+    p.uid === unit.uid ? { ...p, entrenched: nextEntrenched } : p
+  );
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const uName = PIECE_DEFS[unit.type].name;
+    const actor = unit.side === 'player' ? `${uName} ${unit.name}` : `${uName} ворога`;
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: unit.side,
+      text: nextEntrenched
+        ? `${actor} окопується з павезою на ${formatCoord(unit.r, unit.c)} (захист від стріл, стрільба на 6 кл., нерухомий).`
+        : `${actor} згортає окоп на ${formatCoord(unit.r, unit.c)} і знову може рухатись.`,
+      tone: 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
+    enPassant: null,
+    lastMove: { from: { r: unit.r, c: unit.c }, to: { r: unit.r, c: unit.c }, kind: 'entrench' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+// ---------- FIRE THROWER: BURNING PITCH POT ----------
+
+export function getFireThrowTargets(state: BattleState, unitUid: string): Coord[] {
+  const unit = state.pieces.find((p) => p.uid === unitUid);
+  if (
+    !unit ||
+    unit.type !== 'fire_thrower' ||
+    unit.rangedAttacksLeft <= 0 ||
+    (unit.stunnedTurns ?? 0) > 0 ||
+    (unit.panicTurns ?? 0) > 0
+  ) {
+    return [];
+  }
+  if (isSlowedByZone(unit, state.slowZones)) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (
+    isKingInCheck(
+      grid,
+      state.pieces,
+      unit.side,
+      state.barricades,
+      state.webZones,
+      state.slowZones,
+      state.rivers,
+      state.bridges,
+      state.fortifications
+    )
+  ) {
+    return [];
+  }
+
+  const range = (PIECE_DEFS.fire_thrower.rangedRange ?? 2) + getHillRangeBonus(unit, state.hills);
+  const targets: Coord[] = [];
+  for (let dr = -range; dr <= range; dr++) {
+    for (let dc = -range; dc <= range; dc++) {
+      if (dr === 0 && dc === 0) continue;
+      const nr = unit.r + dr;
+      const nc = unit.c + dc;
+      if (!inBounds(nr, nc)) continue;
+      const occ = grid[nr][nc];
+      if (occ && (occ.side === unit.side || occ.isLeader)) continue;
+      if (isLineBlockedByDarkness({ r: unit.r, c: unit.c }, { r: nr, c: nc }, state.darknessZones)) continue;
+      targets.push({ r: nr, c: nc });
+    }
+  }
+  return targets;
+}
+
+export function applyFireThrow(
+  state: BattleState,
+  unitUid: string,
+  targetCoord: Coord,
+  recordLog = true
+): BattleState {
+  const unit = state.pieces.find((p) => p.uid === unitUid);
+  if (!unit || unit.type !== 'fire_thrower' || unit.rangedAttacksLeft <= 0 || (unit.stunnedTurns ?? 0) > 0) {
+    return state;
+  }
+  const valid = getFireThrowTargets(state, unitUid).some(
+    (sq) => sq.r === targetCoord.r && sq.c === targetCoord.c
+  );
+  if (!valid) return state;
+
+  const enemy = oppositeSide(unit.side);
+  const tKey = `${targetCoord.r},${targetCoord.c}`;
+  const prevBars = (state.barricades ?? []).length;
+  const prevForts = (state.fortifications ?? []).length;
+  const nextBarricades = (state.barricades ?? []).filter(
+    (b) => !(`${b.r},${b.c}` === tKey && b.side === enemy)
+  );
+  const nextFortifications = (state.fortifications ?? []).filter(
+    (f) => !(`${f.r},${f.c}` === tKey && f.side === enemy)
+  );
+  const burnedBar = prevBars > nextBarricades.length;
+  const burnedFort = prevForts > nextFortifications.length;
+
+  let nextSeq = state.nextSummonSeq;
+  const existingFire = (state.fireZones ?? []).filter(
+    (fz) => !(fz.r === targetCoord.r && fz.c === targetCoord.c && fz.side === unit.side)
+  );
+  const nextFireZones: BattleFireZone[] = [
+    ...existingFire,
+    {
+      id: `fire-${nextSeq++}`,
+      r: targetCoord.r,
+      c: targetCoord.c,
+      side: unit.side,
+      turnsLeft: 5,
+    },
+  ];
+
+  const nextCaptured = [...state.captured];
+  let nextDroppedBanners = state.droppedBanners ?? [];
+  const nextPieces: BattlePiece[] = [];
+  let enemyKills = 0;
+  let burnNote = '';
+
+  for (const p of state.pieces) {
+    if (p.uid === unit.uid) {
+      nextPieces.push({ ...p, rangedAttacksLeft: p.rangedAttacksLeft - 1 });
+      continue;
+    }
+    if (p.r === targetCoord.r && p.c === targetCoord.c && p.side === enemy && !p.isLeader) {
+      const pName = p.side === 'player' ? `${PIECE_DEFS[p.type].name} ${p.name}` : PIECE_DEFS[p.type].name;
+      const disruptedEntrench = p.type === 'heavy_crossbowman' && Boolean(p.entrenched);
+      const disruptedMortar = p.type === 'mortar';
+      const baseP: BattlePiece = {
+        ...p,
+        entrenched: disruptedEntrench ? false : p.entrenched,
+        mortarMovedLastTurn: disruptedMortar ? true : p.mortarMovedLastTurn,
+      };
+      const roll = rollD20();
+      if (roll < FIRE_DC) {
+        if ((baseP.wardsLeft ?? 0) > 0) {
+          const remWards = (baseP.wardsLeft ?? 0) - 1;
+          nextPieces.push({ ...baseP, wardsLeft: remWards > 0 ? remWards : undefined });
+          burnNote = ` · ${pName}: d20 [${roll}] < ${FIRE_DC} — знято 1 магічний захист`;
+        } else if ((baseP.hitsLeft ?? 1) > 1) {
+          const remHits = (baseP.hitsLeft ?? 1) - 1;
+          nextPieces.push({ ...baseP, hitsLeft: remHits });
+          burnNote = ` · ${pName}: d20 [${roll}] < ${FIRE_DC} — 1 опік (лишилось ударів: ${remHits})`;
+        } else {
+          if (!baseP.isSummon) nextCaptured.push({ ...baseP });
+          if (baseP.side === 'enemy') enemyKills++;
+          const dropRes = handleCaptureBannerDrop(baseP, targetCoord, nextDroppedBanners, nextSeq);
+          nextDroppedBanners = dropRes.banners;
+          nextSeq = dropRes.nextSeq;
+          burnNote = ` · ${pName}: d20 [${roll}] < ${FIRE_DC} — згоряє у смолі!`;
+        }
+      } else {
+        nextPieces.push(baseP);
+        burnNote = ` · ${pName}: d20 [${roll}] ≥ ${FIRE_DC} — уникнув опіку`;
+      }
+      if (disruptedEntrench) burnNote += ' (окоп збито)';
+      if (disruptedMortar) burnNote += ' (лафет розхитано)';
+      continue;
+    }
+    nextPieces.push(p);
+  }
+
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    const uName = PIECE_DEFS[unit.type].name;
+    const actor = unit.side === 'player' ? `${uName} ${unit.name}` : uName;
+    const obstNote = burnedFort
+      ? ' (редут спалено)'
+      : burnedBar
+        ? ' (загородження спалено)'
+        : '';
+    nextLog.unshift({
+      id: nextLogId++,
+      turn: state.turnNumber,
+      side: unit.side,
+      text: `${actor} жбурляє горщик зі смолою на ${formatCoord(targetCoord.r, targetCoord.c)}${obstNote}${burnNote}.`,
+      tone: enemyKills > 0 ? 'capture' : 'special',
+    });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+  const nextState: BattleState = {
+    ...state,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
+    captured: nextCaptured,
+    barricades: nextBarricades,
+    fortifications: nextFortifications,
+    fireZones: nextFireZones,
+    droppedBanners: nextDroppedBanners,
+    nextSummonSeq: nextSeq,
+    enPassant: null,
+    lastMove: { from: { r: unit.r, c: unit.c }, to: targetCoord, kind: 'fire' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    enemyCapturedCount: state.enemyCapturedCount + enemyKills,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(state.webZones),
+    halfMoveClock: enemyKills > 0 ? 0 : state.halfMoveClock + 1,
+  };
+
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
 // ---------- WARD MAGE: CAST WARD (+2 wards to allied piece) ----------
 
 export function getWardTargets(state: BattleState, mageUid: string): Coord[] {
@@ -4669,12 +5320,30 @@ function tickStatusesOnTurnEnd(
     let nextMirrorImages = p.mirrorImages;
     let nextAcid = p.acidTurns;
     let nextFatigued = p.fatiguedTurns;
+    let nextReloading = p.reloadingTurns;
+    let nextPanic = p.panicTurns;
+    let nextFrailty = p.frailtyTurns;
+    let nextSoulLinkTurns = p.soulLinkTurns;
+    let nextSoulLinkUid = p.soulLinkUid;
 
     if (p.side === endingSide && nextStun && nextStun > 0) {
       nextStun = nextStun > 1 ? nextStun - 1 : undefined;
     }
     if (p.side === endingSide && nextFatigued && nextFatigued > 0) {
       nextFatigued = nextFatigued > 1 ? nextFatigued - 1 : undefined;
+    }
+    if (p.side === endingSide && nextReloading && nextReloading > 0) {
+      nextReloading = nextReloading > 1 ? nextReloading - 1 : undefined;
+    }
+    if (p.side === endingSide && nextPanic && nextPanic > 0) {
+      nextPanic = nextPanic > 1 ? nextPanic - 1 : undefined;
+    }
+    if (p.side === endingSide && nextFrailty && nextFrailty > 0) {
+      nextFrailty = nextFrailty > 1 ? nextFrailty - 1 : undefined;
+    }
+    if (p.side === endingSide && nextSoulLinkTurns && nextSoulLinkTurns > 0) {
+      nextSoulLinkTurns = nextSoulLinkTurns > 1 ? nextSoulLinkTurns - 1 : undefined;
+      if (!nextSoulLinkTurns) nextSoulLinkUid = undefined;
     }
     if (p.side === nextSide && nextInvis && nextInvis > 0) {
       nextInvis = nextInvis > 1 ? nextInvis - 1 : undefined;
@@ -4696,7 +5365,12 @@ function tickStatusesOnTurnEnd(
       nextMirrorTurns === p.mirrorTurns &&
       nextMirrorImages === p.mirrorImages &&
       nextAcid === p.acidTurns &&
-      nextFatigued === p.fatiguedTurns
+      nextFatigued === p.fatiguedTurns &&
+      nextReloading === p.reloadingTurns &&
+      nextPanic === p.panicTurns &&
+      nextFrailty === p.frailtyTurns &&
+      nextSoulLinkTurns === p.soulLinkTurns &&
+      nextSoulLinkUid === p.soulLinkUid
     ) {
       return p;
     }
@@ -4709,6 +5383,11 @@ function tickStatusesOnTurnEnd(
       mirrorImages: nextMirrorImages,
       acidTurns: nextAcid,
       fatiguedTurns: nextFatigued,
+      reloadingTurns: nextReloading,
+      panicTurns: nextPanic,
+      frailtyTurns: nextFrailty,
+      soulLinkTurns: nextSoulLinkTurns,
+      soulLinkUid: nextSoulLinkUid,
     };
   });
 }
@@ -5115,7 +5794,7 @@ export function getCommandRetreatTargets(state: BattleState, casterUid: string):
   const enemy = oppositeSide(caster.side);
   const targets: Coord[] = [];
   for (const p of state.pieces) {
-    if (p.side !== enemy || p.isLeader || (p.invisibleTurns ?? 0) > 0) continue;
+    if (p.side !== enemy || p.isLeader || p.type === 'berserker' || (p.invisibleTurns ?? 0) > 0) continue;
     const dist = Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c));
     if (dist >= 1 && dist <= 4) targets.push({ r: p.r, c: p.c });
   }
@@ -5144,6 +5823,7 @@ export function applyCommandRetreat(
   const grid = buildBoardGrid(state.pieces);
   const barricadeMap = buildBarricadeMap(state.barricades);
   const immuneToPush =
+    target.type === 'berserker' ||
     hasActiveBannerKnockbackImmunity(state, target) ||
     hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ||
     isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c);
@@ -5490,12 +6170,13 @@ export function applyThunderwave(
       }
 
       if (
+        p.type === 'berserker' ||
         hasActiveBannerKnockbackImmunity(state, p) ||
         hasHornAuraMode(state.pieces, p, 'defense', state.hills, state.fortifications) ||
         isSquareShieldWallProtected(state.pieces, p.side, p.r, p.c)
       ) {
         nextPieces.push(p);
-        outcomesText.push(`${pName} (непохитний стрій)`);
+        outcomesText.push(p.type === 'berserker' ? `${pName} (шал)` : `${pName} (непохитний стрій)`);
         continue;
       }
 
@@ -5808,7 +6489,10 @@ export function applyDispelMagic(
         (cur.sanctuaryTurns ?? 0) > 0 ||
         (cur.mirrorImages ?? 0) > 0 ||
         Boolean(cur.hastedReady) ||
-        (cur.acidTurns ?? 0) > 0;
+        (cur.acidTurns ?? 0) > 0 ||
+        (cur.panicTurns ?? 0) > 0 ||
+        (cur.frailtyTurns ?? 0) > 0 ||
+        (cur.soulLinkTurns ?? 0) > 0;
       if (hadBuffs) {
         strippedTargetName = cur.side === 'player' ? `${PIECE_DEFS[cur.type].name} ${cur.name}` : PIECE_DEFS[cur.type].name;
         cur = {
@@ -5821,6 +6505,10 @@ export function applyDispelMagic(
           mirrorTurns: undefined,
           hastedReady: undefined,
           acidTurns: undefined,
+          panicTurns: undefined,
+          frailtyTurns: undefined,
+          soulLinkTurns: undefined,
+          soulLinkUid: undefined,
         };
       }
     }
@@ -6417,7 +7105,7 @@ export function applyChainLightning(
     const dc = dcByUid.get(p.uid);
     if (dc !== undefined) {
       const pName = PIECE_DEFS[p.type].shortName;
-      const shieldRoll = p.type === 'shieldbearer' ? rollD20() : null;
+      const shieldRoll = p.type === 'shieldbearer' && !p.shieldBroken ? rollD20() : null;
       if (shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC) {
         nextPieces.push(p);
         outcomesText.push(`${pName} (Щит d20:${shieldRoll} ≥ ${SHIELD_DEFENSE_DC})`);
@@ -6557,7 +7245,7 @@ export function applyAcidArrow(
   const acidRange = 4 + getHillRangeBonus(caster, state.hills);
   if (Math.max(Math.abs(target.r - caster.r), Math.abs(target.c - caster.c)) > acidRange) return state;
 
-  const shieldRoll = target.type === 'shieldbearer' ? rollD20() : null;
+  const shieldRoll = target.type === 'shieldbearer' && !target.shieldBroken ? rollD20() : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
   const sanctuaryRoll = !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
   const sanctuaryBlocked = sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC;
@@ -6840,7 +7528,7 @@ export function applyVampiricTouch(
   if (!caster || !target || !canCastVampiricTouch(caster)) return state;
   if (Math.max(Math.abs(target.r - caster.r), Math.abs(target.c - caster.c)) !== 1) return state;
 
-  const shieldRoll = target.type === 'shieldbearer' ? rollD20() : null;
+  const shieldRoll = target.type === 'shieldbearer' && !target.shieldBroken ? rollD20() : null;
   const shieldBlocked = shieldRoll !== null && shieldRoll >= SHIELD_DEFENSE_DC;
   const sanctuaryRoll = !shieldBlocked && (target.sanctuaryTurns ?? 0) > 0 ? rollD20() : null;
   const sanctuaryBlocked = sanctuaryRoll !== null && sanctuaryRoll < SANCTUARY_DC;
@@ -7172,16 +7860,22 @@ function completeTurnState(
     const nextLog = [...nextState.log];
     let nextLogId = nextState.nextLogId;
     let enemyKills = 0;
+    const activeFireZones = nextState.fireZones ?? [];
 
     for (const p of nextState.pieces) {
-      if (p.side === endingSide && (p.acidTurns ?? 0) > 0 && !p.isLeader) {
+      let curPiece: BattlePiece | null = p;
+
+      if (curPiece && curPiece.side === endingSide && (curPiece.acidTurns ?? 0) > 0 && !curPiece.isLeader) {
         const roll = rollD20();
-        const pLabel = p.side === 'player' ? `${PIECE_DEFS[p.type].name} ${p.name}` : PIECE_DEFS[p.type].name;
+        const pLabel =
+          curPiece.side === 'player'
+            ? `${PIECE_DEFS[curPiece.type].name} ${curPiece.name}`
+            : PIECE_DEFS[curPiece.type].name;
         if (roll < ACID_ARROW_DC) {
-          if ((p.wardsLeft ?? 0) > 0) {
-            const remWards = (p.wardsLeft ?? 0) - 1;
-            const remAcid = (p.acidTurns ?? 0) > 1 ? (p.acidTurns ?? 0) - 1 : undefined;
-            survivingPieces.push({ ...p, wardsLeft: remWards > 0 ? remWards : undefined, acidTurns: remAcid });
+          if ((curPiece.wardsLeft ?? 0) > 0) {
+            const remWards = (curPiece.wardsLeft ?? 0) - 1;
+            const remAcid = (curPiece.acidTurns ?? 0) > 1 ? (curPiece.acidTurns ?? 0) - 1 : undefined;
+            curPiece = { ...curPiece, wardsLeft: remWards > 0 ? remWards : undefined, acidTurns: remAcid };
             nextLog.unshift({
               id: nextLogId++,
               turn: nextState.turnNumber,
@@ -7189,10 +7883,10 @@ function completeTurnState(
               text: `Кислота (d20:${roll} < ${ACID_ARROW_DC}) роз’їдає 1 магічний захист на ${pLabel}.`,
               tone: 'special',
             });
-          } else if ((p.hitsLeft ?? 1) > 1) {
-            const remHits = (p.hitsLeft ?? 1) - 1;
-            const remAcid = (p.acidTurns ?? 0) > 1 ? (p.acidTurns ?? 0) - 1 : undefined;
-            survivingPieces.push({ ...p, hitsLeft: remHits, acidTurns: remAcid });
+          } else if ((curPiece.hitsLeft ?? 1) > 1) {
+            const remHits = (curPiece.hitsLeft ?? 1) - 1;
+            const remAcid = (curPiece.acidTurns ?? 0) > 1 ? (curPiece.acidTurns ?? 0) - 1 : undefined;
+            curPiece = { ...curPiece, hitsLeft: remHits, acidTurns: remAcid };
             nextLog.unshift({
               id: nextLogId++,
               turn: nextState.turnNumber,
@@ -7201,8 +7895,8 @@ function completeTurnState(
               tone: 'special',
             });
           } else {
-            if (!p.isSummon) nextCaptured.push({ ...p, acidTurns: undefined });
-            if (p.side === 'enemy') enemyKills++;
+            if (!curPiece.isSummon) nextCaptured.push({ ...curPiece, acidTurns: undefined });
+            if (curPiece.side === 'enemy') enemyKills++;
             nextLog.unshift({
               id: nextLogId++,
               turn: nextState.turnNumber,
@@ -7210,20 +7904,76 @@ function completeTurnState(
               text: `Кислота (d20:${roll} < ${ACID_ARROW_DC}) остаточно розчиняє ${pLabel}!`,
               tone: 'capture',
             });
+            curPiece = null;
           }
         } else {
-          survivingPieces.push({ ...p, acidTurns: undefined });
+          curPiece = { ...curPiece, acidTurns: undefined };
           nextLog.unshift({
             id: nextLogId++,
             turn: nextState.turnNumber,
-            side: p.side,
+            side: curPiece.side,
             text: `Кислота на ${pLabel} нейтралізована (d20:${roll} ≥ ${ACID_ARROW_DC}).`,
             tone: 'neutral',
           });
         }
-        continue;
       }
-      survivingPieces.push(p);
+
+      if (
+        curPiece &&
+        curPiece.side === endingSide &&
+        !curPiece.isLeader &&
+        activeFireZones.some((fz) => fz.side !== endingSide && fz.r === curPiece!.r && fz.c === curPiece!.c)
+      ) {
+        const roll = rollD20();
+        const pLabel =
+          curPiece.side === 'player'
+            ? `${PIECE_DEFS[curPiece.type].name} ${curPiece.name}`
+            : PIECE_DEFS[curPiece.type].name;
+        if (roll < FIRE_DC) {
+          if ((curPiece.wardsLeft ?? 0) > 0) {
+            const remWards = (curPiece.wardsLeft ?? 0) - 1;
+            curPiece = { ...curPiece, wardsLeft: remWards > 0 ? remWards : undefined };
+            nextLog.unshift({
+              id: nextLogId++,
+              turn: nextState.turnNumber,
+              side: oppositeSide(endingSide),
+              text: `Палаюча смола (d20:${roll} < ${FIRE_DC}) спалює 1 магічний захист на ${pLabel}.`,
+              tone: 'special',
+            });
+          } else if ((curPiece.hitsLeft ?? 1) > 1) {
+            const remHits = (curPiece.hitsLeft ?? 1) - 1;
+            curPiece = { ...curPiece, hitsLeft: remHits };
+            nextLog.unshift({
+              id: nextLogId++,
+              turn: nextState.turnNumber,
+              side: oppositeSide(endingSide),
+              text: `Палаюча смола (d20:${roll} < ${FIRE_DC}) завдає 1 опік ${pLabel} (лишилось ударів: ${remHits}).`,
+              tone: 'special',
+            });
+          } else {
+            if (!curPiece.isSummon) nextCaptured.push({ ...curPiece });
+            if (curPiece.side === 'enemy') enemyKills++;
+            nextLog.unshift({
+              id: nextLogId++,
+              turn: nextState.turnNumber,
+              side: oppositeSide(endingSide),
+              text: `Палаюча смола (d20:${roll} < ${FIRE_DC}) спопеляє ${pLabel}!`,
+              tone: 'capture',
+            });
+            curPiece = null;
+          }
+        } else {
+          nextLog.unshift({
+            id: nextLogId++,
+            turn: nextState.turnNumber,
+            side: curPiece.side,
+            text: `${pLabel} витримує вогонь смоли (d20:${roll} ≥ ${FIRE_DC}).`,
+            tone: 'neutral',
+          });
+        }
+      }
+
+      if (curPiece) survivingPieces.push(curPiece);
     }
     if (nextLog.length > 80) nextLog.length = 80;
     nextState.pieces = survivingPieces;
@@ -7240,6 +7990,10 @@ function completeTurnState(
       return p;
     });
   }
+  nextState.fireZones = tickFireZonesOnTurnEnd(draftState.fireZones);
+  nextState.silenceZones = tickCellZones(draftState.silenceZones);
+  nextState.darknessZones = tickCellZones(draftState.darknessZones);
+  nextState.iceZones = tickCellZones(draftState.iceZones);
 
   if (nextState.banishedPieces && nextState.banishedPieces.length > 0) {
     const remainingBanished: BattleBanishedPiece[] = [];
@@ -7374,6 +8128,8 @@ function hasAnySpecialBattleAction(state: BattleState, side: Side): boolean {
 
     if (p.type === 'mortar' && getMortarShellTargets(state, p.uid).length > 0) return true;
     if (p.type === 'hornblower' && canToggleHornRhythm(state, p.uid)) return true;
+    if (p.type === 'heavy_crossbowman' && canToggleEntrench(state, p.uid)) return true;
+    if (p.type === 'fire_thrower' && getFireThrowTargets(state, p.uid).length > 0) return true;
 
     const activeKinds: SpecialAbilityKind[] = [];
     if (kind && p.specialChargesLeft > 0) activeKinds.push(kind);
@@ -7408,6 +8164,27 @@ function hasAnySpecialBattleAction(state: BattleState, side: Side): boolean {
       if (ak === 'misty_step' && getMistyStepSquares(state, p.uid).length > 0) return true;
       if (ak === 'transposition' && getTranspositionFirstTargets(state, p.uid).length > 0) return true;
       if (ak === 'acid_arrow' && getAcidArrowTargets(state, p.uid).length > 0) return true;
+    }
+    for (const nk of NEW_PACK_SPELL_KINDS) {
+      if (!canCastNewPackSpell(state, p, nk)) continue;
+      if (nk === 'fear_aura' && getFearAuraTargets(state, p.uid).length > 0) return true;
+      if (nk === 'silence_zone' && getSilenceZoneTargets(state, p.uid).length > 0) return true;
+      if (nk === 'darkness_zone' && getDarknessZoneTargets(state, p.uid).length > 0) return true;
+      if (
+        nk === 'ice_sheet' &&
+        (getIceSheetTargets(state, p.uid, 'h').length > 0 || getIceSheetTargets(state, p.uid, 'v').length > 0)
+      ) {
+        return true;
+      }
+      if (nk === 'soul_link' && getSoulLinkTargets(state, p.uid).length > 0) return true;
+      if (
+        nk === 'earthquake' &&
+        (getEarthquakeTargets(state, p.uid, 'h').length > 0 || getEarthquakeTargets(state, p.uid, 'v').length > 0)
+      ) {
+        return true;
+      }
+      if (nk === 'frailty_curse' && getFrailtyCurseTargets(state, p.uid).length > 0) return true;
+      if (nk === 'holy_purge' && getHolyPurgeTargets(state, p.uid).length > 0) return true;
     }
   }
   return false;
@@ -7514,7 +8291,10 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
   const isRamCharge =
     mover.type === 'battering_ram' &&
     Math.max(Math.abs(move.to.r - move.from.r), Math.abs(move.to.c - move.from.c)) >= 2;
-  const canCrushFort = mover.type === 'siege_golem' || mover.type === 'battering_ram';
+  const canCrushFort =
+    mover.type === 'siege_golem' ||
+    mover.type === 'battering_ram' ||
+    mover.type === 'doppelsoeldner';
 
   const fortAtDest = (state.fortifications ?? []).find(
     (f) => f.r === move.to.r && f.c === move.to.c && f.side !== mover.side
@@ -7528,22 +8308,37 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
   let ramDamageHits = 1;
   let ramShoveDest: Coord | null = null;
   let ramShoveResult: 'none' | 'pushed' | 'crushed' | 'drowned' | 'blocked_immune' = 'none';
+  let didPikeBlock = false;
+  let pikeRoll: number | null = null;
+  let pikeDC = 12;
 
   if (target && !didFortBlock) {
-    if (recordLog && (target.sanctuaryTurns ?? 0) > 0) {
+    if (target.type === 'pikeman' && PIKE_WALL_CAVALRY_TYPES.has(mover.type)) {
+      pikeDC = getPikemanDefenseDC(state.pieces, target);
+      if (recordLog) {
+        const atkBonus =
+          getBannerD20Modifier(state, mover) +
+          (hasHornAuraMode(state.pieces, mover, 'attack', state.hills, state.fortifications) ? 2 : 0);
+        pikeRoll = rollD20() + atkBonus;
+        if (pikeRoll < pikeDC) {
+          didPikeBlock = true;
+        }
+      }
+    }
+    if (!didPikeBlock && recordLog && (target.sanctuaryTurns ?? 0) > 0) {
       sanctuaryRoll = rollD20();
       if (sanctuaryRoll < SANCTUARY_DC) {
         didSanctuaryBlock = true;
       }
     }
-    if (!didSanctuaryBlock) {
+    if (!didPikeBlock && !didSanctuaryBlock) {
       const mirrorRes = tryMirrorImageBlock(target, recordLog);
       if (mirrorRes.blocked) {
         didMirrorBlock = true;
         mirrorRoll = mirrorRes.roll;
       }
     }
-    if (!didSanctuaryBlock && !didMirrorBlock) {
+    if (!didPikeBlock && !didSanctuaryBlock && !didMirrorBlock) {
       const targetWardSuppressed = isInInquisitorAura(
         state.pieces,
         target.r,
@@ -7551,7 +8346,13 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         state.hills,
         state.fortifications
       );
-      if (mover.type !== 'executioner' && !isRamCharge) {
+      const ignoreShieldRetreat =
+        mover.type === 'executioner' ||
+        mover.type === 'doppelsoeldner' ||
+        (mover.type === 'berserker' && (mover.hitsLeft ?? 1) === 1) ||
+        (target.frailtyTurns ?? 0) > 0 ||
+        isRamCharge;
+      if (!ignoreShieldRetreat) {
         if ((target.wardsLeft ?? 0) > 0 && !targetWardSuppressed) {
           retreatCoord = findWardRetreatSquare(grid, barricadeMap, target, move.from, move.to);
           if (retreatCoord) {
@@ -7564,13 +8365,16 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         }
       }
       if (!didRetreat) {
-        const dmg = isRamCharge ? 2 : 1;
+        const dmg =
+          (isRamCharge && target.type !== 'pikeman' ? 2 : 1) +
+          ((target.frailtyTurns ?? 0) > 0 ? 1 : 0);
         ramDamageHits = dmg;
         if ((target.hitsLeft ?? 1) > dmg) {
           didDamageArmor = true;
           if (isRamCharge) {
             const knockbackImmune =
               target.isLeader ||
+              target.type === 'berserker' ||
               isSquareShieldWallProtected(state.pieces, target.side, target.r, target.c) ||
               hasHornAuraMode(state.pieces, target, 'defense', state.hills, state.fortifications) ||
               hasActiveBannerKnockbackImmunity(state, target);
@@ -7625,6 +8429,7 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
 
   const strikeBlocked =
     didFortBlock ||
+    didPikeBlock ||
     didSanctuaryBlock ||
     didMirrorBlock ||
     (didDamageArmor && ramShoveResult !== 'pushed');
@@ -7688,7 +8493,7 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
           ...p,
           hasMoved: true,
           hastedReady: isHasteSecondMove ? undefined : p.hastedReady,
-          stunnedTurns: lethargyStun,
+          stunnedTurns: didPikeBlock ? Math.max(lethargyStun ?? 0, 2) : lethargyStun,
         });
         continue;
       }
@@ -7814,9 +8619,13 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         updated.mirrorImageChargesLeft = promo === 'illusionist' ? 2 : undefined;
         updated.banishmentChargesLeft = promo === 'rift_mage' ? 1 : undefined;
         updated.archmageSpellsLeft = promo === 'archmage' ? createArchmageSpells() : undefined;
+        updated.packSpellsLeft = createPackSpells(promo);
         updated.bonusSpell = undefined;
         updated.bonusSpellChargesLeft = undefined;
         updated.hastedReady = undefined;
+        updated.entrenched = undefined;
+        updated.reloadingTurns = undefined;
+        updated.shieldBroken = undefined;
         didPromote = true;
         promotedTo = promo;
       }
@@ -7851,9 +8660,40 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         hornDashFatigued = true;
       }
 
+      // Ice Sheet sliding mechanic: non-flying piece stepping onto ice slides 1 extra tile
+      if (
+        !strikeBlocked &&
+        !triggeredTrap &&
+        !didDepart &&
+        updated.type !== 'griffon' &&
+        (state.iceZones ?? []).some((iz) => iz.r === updated.r && iz.c === updated.c)
+      ) {
+        const sDr = Math.sign(move.to.r - move.from.r);
+        const sDc = Math.sign(move.to.c - move.from.c);
+        if (sDr !== 0 || sDc !== 0) {
+          const ir = updated.r + sDr;
+          const ic = updated.c + sDc;
+          const occSet = new Set(
+            state.pieces.filter((x) => x.uid !== updated.uid && !(didMoverCaptureTarget && x.uid === target?.uid)).map((x) => `${x.r},${x.c}`)
+          );
+          const barSet = new Set((nextBarricades ?? []).map((b) => `${b.r},${b.c}`));
+          const riverSet = buildRiverSet(state.rivers);
+          const bridgeSet = buildBridgeSet(state.bridges);
+          if (!inBounds(ir, ic) || occSet.has(`${ir},${ic}`) || barSet.has(`${ir},${ic}`)) {
+            updated.stunnedTurns = Math.max(updated.stunnedTurns ?? 0, 2);
+          } else if (riverSet.has(`${ir},${ic}`) && !bridgeSet.has(`${ir},${ic}`) && !updated.isLeader) {
+            if (!updated.isSummon) nextCaptured.push({ ...updated });
+            continue;
+          } else {
+            updated.r = ir;
+            updated.c = ic;
+          }
+        }
+      }
+
       nextPieces.push(updated);
     } else if (target && p.uid === target.uid) {
-      if (didFortBlock || didSanctuaryBlock) {
+      if (didFortBlock || didPikeBlock || didSanctuaryBlock) {
         nextPieces.push(p);
       } else if (didMirrorBlock) {
         nextPieces.push(consumeMirrorImage(p));
@@ -7945,6 +8785,15 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
         turn: state.turnNumber,
         side: target.side,
         text: `${actor} штурмує ${tDef.name} (${fromStr} → ${toStr}), але редут поглинає удар і руйнується!`,
+        tone: 'special',
+      });
+    } else if (didPikeBlock && target && pikeRoll !== null) {
+      const tDef = PIECE_DEFS[target.type];
+      nextLog.unshift({
+        id: nextLogId++,
+        turn: state.turnNumber,
+        side: target.side,
+        text: `${actor} налітає на ${tDef.name} (${fromStr} → ${toStr}), але натикається на стіну пік (d20 [${pikeRoll}] < ${pikeDC}) і приголомшується на 1 хід!`,
         tone: 'special',
       });
     } else if (didSanctuaryBlock && target && sanctuaryRoll !== null) {
@@ -8129,9 +8978,27 @@ export function applyMove(state: BattleState, move: ChessMove, recordLog = true)
     if (nextLog.length > 80) nextLog.length = 80;
   }
 
+  let slExtraKills = 0;
+  if (
+    target &&
+    (didCapture || didDamageArmor || usedWardRetreat) &&
+    target.soulLinkUid &&
+    (target.soulLinkTurns ?? 0) > 0
+  ) {
+    const sl = triggerSoulLink(target, nextPieces, nextCaptured, nextLog, nextLogId, state.turnNumber, recordLog);
+    nextPieces.splice(0, nextPieces.length, ...sl.pieces);
+    nextCaptured.splice(0, nextCaptured.length, ...sl.captured);
+    if (recordLog) {
+      nextLog.splice(0, nextLog.length, ...sl.log);
+      nextLogId = sl.nextLogId;
+    }
+    slExtraKills = sl.extraEnemyKills;
+  }
+
   const enemyCapAdd =
     (didCapture && target?.side === 'enemy' ? 1 : 0) +
-    (trapEffect === 'captured' && mover.side === 'enemy' ? 1 : 0);
+    (trapEffect === 'captured' && mover.side === 'enemy' ? 1 : 0) +
+    slExtraKills;
 
   const resetClock =
     didCapture || didRetreat || didDamageArmor || didDestroyBarricade || didFortBlock || didCrushFort || didDepart || didReverse || Boolean(triggeredTrap) || isFrontline(mover.type);
@@ -8378,3 +9245,591 @@ export function retreatBattle(state: BattleState): BattleState {
     nextLogId: state.nextLogId + 1,
   };
 }
+
+// =========================================================================
+// NEW 8 SPELLS PACK
+// =========================================================================
+
+function triggerSoulLink(
+  victim: BattlePiece,
+  pieces: BattlePiece[],
+  captured: BattlePiece[],
+  log: BattleLogEntry[],
+  nextLogId: number,
+  turnNumber: number,
+  recordLog: boolean
+): {
+  pieces: BattlePiece[];
+  captured: BattlePiece[];
+  log: BattleLogEntry[];
+  nextLogId: number;
+  extraEnemyKills: number;
+} {
+  if (!victim.soulLinkUid || (victim.soulLinkTurns ?? 0) <= 0) {
+    return { pieces, captured, log, nextLogId, extraEnemyKills: 0 };
+  }
+  const partnerIdx = pieces.findIndex((p) => p.uid === victim.soulLinkUid && !p.isLeader);
+  if (partnerIdx < 0) return { pieces, captured, log, nextLogId, extraEnemyKills: 0 };
+  const partner = pieces[partnerIdx];
+  const roll = recordLog ? rollD20() : 20;
+  const nextPieces = [...pieces];
+  const nextCaptured = [...captured];
+  const nextLog = recordLog ? [...log] : log;
+  let logId = nextLogId;
+  let extraEnemyKills = 0;
+
+  if (recordLog && roll < SOUL_LINK_DC) {
+    const pName =
+      partner.side === 'player' ? `${PIECE_DEFS[partner.type].name} ${partner.name}` : PIECE_DEFS[partner.type].name;
+    if ((partner.wardsLeft ?? 0) > 0) {
+      const rem = (partner.wardsLeft ?? 0) - 1;
+      nextPieces[partnerIdx] = { ...partner, wardsLeft: rem > 0 ? rem : undefined };
+      nextLog.unshift({
+        id: logId++,
+        turn: turnNumber,
+        side: oppositeSide(partner.side),
+        text: `Кайдани душі (d20:${roll} < ${SOUL_LINK_DC}) передають біль — ${pName} втрачає 1 магічний захист!`,
+        tone: 'special',
+      });
+    } else if ((partner.hitsLeft ?? 1) > 1) {
+      const rem = (partner.hitsLeft ?? 1) - 1;
+      nextPieces[partnerIdx] = { ...partner, hitsLeft: rem };
+      nextLog.unshift({
+        id: logId++,
+        turn: turnNumber,
+        side: oppositeSide(partner.side),
+        text: `Кайдани душі (d20:${roll} < ${SOUL_LINK_DC}) передають біль — ${pName} втрачає 1 од. міцності (лиш. ${rem})!`,
+        tone: 'special',
+      });
+    } else {
+      nextPieces.splice(partnerIdx, 1);
+      if (!partner.isSummon) nextCaptured.push({ ...partner });
+      if (partner.side === 'enemy') extraEnemyKills++;
+      nextLog.unshift({
+        id: logId++,
+        turn: turnNumber,
+        side: oppositeSide(partner.side),
+        text: `Кайдани душі (d20:${roll} < ${SOUL_LINK_DC}) обривають життя пов’язаного ${pName}!`,
+        tone: 'capture',
+      });
+    }
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+  return { pieces: nextPieces, captured: nextCaptured, log: nextLog, nextLogId: logId, extraEnemyKills };
+}
+
+function finalizeNewSpellTurn(
+  state: BattleState,
+  caster: BattlePiece,
+  toCoord: Coord,
+  nextPieces: BattlePiece[],
+  extra: Partial<BattleState>,
+  logText: string,
+  tone: BattleLogEntry['tone'],
+  recordLog: boolean
+): BattleState {
+  const nextLog = recordLog ? [...state.log] : [];
+  let nextLogId = state.nextLogId;
+  if (recordLog) {
+    nextLog.unshift({ id: nextLogId++, turn: state.turnNumber, side: caster.side, text: logText, tone });
+    if (nextLog.length > 80) nextLog.length = 80;
+  }
+  const nextSide = oppositeSide(state.turn);
+  const nextTurnNumber = nextSide === 'player' ? state.turnNumber + 1 : state.turnNumber;
+  const nextState: BattleState = {
+    ...state,
+    ...extra,
+    turn: nextSide,
+    turnNumber: nextTurnNumber,
+    pieces: tickStatusesOnTurnEnd(clearUnmovedMortarBrace(nextPieces, state.turn), state.turn, nextSide),
+    enPassant: null,
+    lastMove: { from: { r: caster.r, c: caster.c }, to: toCoord, kind: 'spell' },
+    inCheck: null,
+    log: nextLog,
+    nextLogId,
+    battleGoldEarned: (state.battleGoldEarned ?? 0) + countAlchemistTurnGold(nextPieces, state.turn),
+    webZones: tickWebZonesOnTurnEnd(extra.webZones ?? state.webZones),
+    halfMoveClock: state.halfMoveClock + 1,
+  };
+  return completeTurnState(nextState, state.turn, recordLog);
+}
+
+// 1. FEAR AURA (Жах 3x3 — Necromancer / Warlock / Archmage)
+export function getFearAuraTargets(state: BattleState, casterUid: string): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'fear_aura')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const enemy = oppositeSide(caster.side);
+  const seen = new Set<string>();
+  const out: Coord[] = [];
+  for (const p of state.pieces) {
+    if (p.side !== enemy || p.isLeader || p.type === 'berserker' || (p.invisibleTurns ?? 0) > 0) continue;
+    if (Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) > range) continue;
+    const k = `${p.r},${p.c}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push({ r: p.r, c: p.c });
+    }
+  }
+  return out;
+}
+
+export function applyFearAura(state: BattleState, casterUid: string, center: Coord, recordLog = true): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'fear_aura')) return state;
+  const enemy = oppositeSide(caster.side);
+  const grid = buildBoardGrid(state.pieces);
+  const barMap = buildBarricadeMap(state.barricades);
+  const backStep = -forwardDir(enemy);
+  let panicked = 0;
+
+  const nextPieces = state.pieces.map((p) => {
+    if (p.uid === caster.uid) return consumeNewPackSpell(p, 'fear_aura');
+    if (
+      p.side === enemy &&
+      !p.isLeader &&
+      (p.invisibleTurns ?? 0) === 0 &&
+      Math.abs(p.r - center.r) <= 1 &&
+      Math.abs(p.c - center.c) <= 1
+    ) {
+      if (p.type === 'berserker' || hasActiveBannerKnockbackImmunity(state, p)) return p;
+      const roll = rollD20() + getBannerD20Modifier(state, p) + frailtyMod(p);
+      if (roll < FEAR_DC) {
+        panicked++;
+        let nr = p.r;
+        let nc = p.c;
+        const br = p.r + backStep;
+        if (inBounds(br, p.c) && !grid[br][p.c] && !barMap.has(`${br},${p.c}`)) {
+          nr = br;
+        }
+        return { ...p, r: nr, c: nc, hasMoved: nr !== p.r || p.hasMoved, panicTurns: 3 };
+      }
+    }
+    return p;
+  });
+
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    center,
+    nextPieces,
+    {},
+    `${actor} насилає Жах (3×3) на ${formatCoord(center.r, center.c)} — у паніку впало ворогів: ${panicked} (d20 < ${FEAR_DC}).`,
+    'special',
+    recordLog
+  );
+}
+
+// 2. SILENCE ZONE (Безмов’я 3x3 — Inquisitor / Spellbreaker / Archmage)
+export function getSilenceZoneTargets(state: BattleState, casterUid: string): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'silence_zone')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const out: Coord[] = [];
+  for (let dr = -range; dr <= range; dr++) {
+    for (let dc = -range; dc <= range; dc++) {
+      const r = caster.r + dr;
+      const c = caster.c + dc;
+      if (inBounds(r, c)) out.push({ r, c });
+    }
+  }
+  return out;
+}
+
+export function applySilenceZone(state: BattleState, casterUid: string, center: Coord, recordLog = true): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'silence_zone')) return state;
+  const nextSeq = state.nextSummonSeq + 1;
+  const nextSilence: BattleSilenceZone[] = [
+    ...(state.silenceZones ?? []),
+    { id: `sil-${state.nextSummonSeq}`, r: center.r, c: center.c, side: caster.side, turnsLeft: 5 },
+  ];
+  const nextPieces = state.pieces.map((p) => (p.uid === caster.uid ? consumeNewPackSpell(p, 'silence_zone') : p));
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    center,
+    nextPieces,
+    { silenceZones: nextSilence, nextSummonSeq: nextSeq },
+    `${actor} накладає Безмов’я (3×3) на ${formatCoord(center.r, center.c)} — магія, порох та мортири заблоковані на 2 ходи.`,
+    'special',
+    recordLog
+  );
+}
+
+// 3. DARKNESS ZONE (Завіса темряви 3x3 — Illusionist / Telepath / Archmage)
+export function getDarknessZoneTargets(state: BattleState, casterUid: string): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'darkness_zone')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const out: Coord[] = [];
+  for (let dr = -range; dr <= range; dr++) {
+    for (let dc = -range; dc <= range; dc++) {
+      const r = caster.r + dr;
+      const c = caster.c + dc;
+      if (inBounds(r, c)) out.push({ r, c });
+    }
+  }
+  return out;
+}
+
+export function applyDarknessZone(state: BattleState, casterUid: string, center: Coord, recordLog = true): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'darkness_zone')) return state;
+  const nextSeq = state.nextSummonSeq + 1;
+  const nextDark: BattleDarknessZone[] = [
+    ...(state.darknessZones ?? []),
+    { id: `drk-${state.nextSummonSeq}`, r: center.r, c: center.c, side: caster.side, turnsLeft: 5 },
+  ];
+  const nextPieces = state.pieces.map((p) => (p.uid === caster.uid ? consumeNewPackSpell(p, 'darkness_zone') : p));
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    center,
+    nextPieces,
+    { darknessZones: nextDark, nextSummonSeq: nextSeq },
+    `${actor} розгортає Завісу темряви (3×3) на ${formatCoord(center.r, center.c)} — постріли крізь дим заблоковано на 2 ходи.`,
+    'special',
+    recordLog
+  );
+}
+
+// 4. ICE SHEET (Ожеледиця 1x3 — Elementalist / Storm Mage / Archmage)
+export function getIceSheetTargets(state: BattleState, casterUid: string, orientation: 'h' | 'v'): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'ice_sheet')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const out: Coord[] = [];
+  for (let dr = -range; dr <= range; dr++) {
+    for (let dc = -range; dc <= range; dc++) {
+      const r = caster.r + dr;
+      const c = caster.c + dc;
+      if (!inBounds(r, c)) continue;
+      if (orientation === 'h' && (!inBounds(r, c - 1) || !inBounds(r, c + 1))) continue;
+      if (orientation === 'v' && (!inBounds(r - 1, c) || !inBounds(r + 1, c))) continue;
+      out.push({ r, c });
+    }
+  }
+  return out;
+}
+
+export function applyIceSheet(
+  state: BattleState,
+  casterUid: string,
+  center: Coord,
+  orientation: 'h' | 'v',
+  recordLog = true
+): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'ice_sheet')) return state;
+  const line = getWallLineCoords(center, orientation);
+  const lineKeys = new Set(line.map((q) => `${q.r},${q.c}`));
+  let nextSeq = state.nextSummonSeq;
+  const nextIce: BattleIceZone[] = [
+    ...(state.iceZones ?? []).filter((z) => !lineKeys.has(`${z.r},${z.c}`)),
+    ...line.map((q) => ({ id: `ice-${nextSeq++}`, r: q.r, c: q.c, side: caster.side, turnsLeft: 5 })),
+  ];
+  const nextFire = (state.fireZones ?? []).filter((f) => !lineKeys.has(`${f.r},${f.c}`));
+  const extinguished = (state.fireZones ?? []).length - nextFire.length;
+  const nextPieces = state.pieces.map((p) => (p.uid === caster.uid ? consumeNewPackSpell(p, 'ice_sheet') : p));
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    center,
+    nextPieces,
+    { iceZones: nextIce, fireZones: nextFire, nextSummonSeq: nextSeq },
+    `${actor} вкриває Ожеледицею лінію біля ${formatCoord(center.r, center.c)}${extinguished > 0 ? ' (загашено смолу)' : ''} на 2 ходи.`,
+    'special',
+    recordLog
+  );
+}
+
+// 5. SOUL LINK (Кайдани душі — Blood Mage / Warlock / Archmage)
+export function getSoulLinkTargets(state: BattleState, casterUid: string): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'soul_link')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const enemy = oppositeSide(caster.side);
+  const out: Coord[] = [];
+  for (const p of state.pieces) {
+    if (p.side !== enemy || p.isLeader || (p.invisibleTurns ?? 0) > 0) continue;
+    if (Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) > range) continue;
+    const hasNeighbor = state.pieces.some(
+      (a) => a.side === enemy && a.uid !== p.uid && !a.isLeader && Math.max(Math.abs(a.r - p.r), Math.abs(a.c - p.c)) === 1
+    );
+    if (hasNeighbor) out.push({ r: p.r, c: p.c });
+  }
+  return out;
+}
+
+export function applySoulLink(state: BattleState, casterUid: string, targetCoord: Coord, recordLog = true): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'soul_link')) return state;
+  const enemy = oppositeSide(caster.side);
+  const primary = state.pieces.find(
+    (p) => p.side === enemy && !p.isLeader && p.r === targetCoord.r && p.c === targetCoord.c
+  );
+  if (!primary) return state;
+  const partner = state.pieces.find(
+    (a) =>
+      a.side === enemy &&
+      a.uid !== primary.uid &&
+      !a.isLeader &&
+      Math.max(Math.abs(a.r - primary.r), Math.abs(a.c - primary.c)) === 1
+  );
+  if (!partner) return state;
+  const nextPieces = state.pieces.map((p) => {
+    if (p.uid === caster.uid) return consumeNewPackSpell(p, 'soul_link');
+    if (p.uid === primary.uid) return { ...p, soulLinkUid: partner.uid, soulLinkTurns: 4 };
+    if (p.uid === partner.uid) return { ...p, soulLinkUid: primary.uid, soulLinkTurns: 4 };
+    return p;
+  });
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    targetCoord,
+    nextPieces,
+    {},
+    `${actor} сковує Кайданами душі ${PIECE_DEFS[primary.type].name} та ${PIECE_DEFS[partner.type].name} на 3 ходи (d20 < ${SOUL_LINK_DC}).`,
+    'special',
+    recordLog
+  );
+}
+
+// 6. EARTHQUAKE (Землетрус 1x4 — Geomancer / Archmage)
+export function getEarthquakeLineCoords(center: Coord, orientation: 'h' | 'v'): Coord[] {
+  const raw =
+    orientation === 'h'
+      ? [
+          { r: center.r, c: center.c - 1 },
+          { r: center.r, c: center.c },
+          { r: center.r, c: center.c + 1 },
+          { r: center.r, c: center.c + 2 },
+        ]
+      : [
+          { r: center.r - 1, c: center.c },
+          { r: center.r, c: center.c },
+          { r: center.r + 1, c: center.c },
+          { r: center.r + 2, c: center.c },
+        ];
+  return raw.filter((q) => inBounds(q.r, q.c));
+}
+
+export function getEarthquakeTargets(state: BattleState, casterUid: string, orientation: 'h' | 'v'): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'earthquake')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 5 + getHillRangeBonus(caster, state.hills);
+  const out: Coord[] = [];
+  for (let dr = -range; dr <= range; dr++) {
+    for (let dc = -range; dc <= range; dc++) {
+      if (dr === 0 && dc === 0) continue;
+      const r = caster.r + dr;
+      const c = caster.c + dc;
+      if (!inBounds(r, c)) continue;
+      if (getEarthquakeLineCoords({ r, c }, orientation).length >= 3) {
+        out.push({ r, c });
+      }
+    }
+  }
+  return out;
+}
+
+export function applyEarthquake(
+  state: BattleState,
+  casterUid: string,
+  center: Coord,
+  orientation: 'h' | 'v',
+  recordLog = true
+): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'earthquake')) return state;
+  const lineKeys = new Set(getEarthquakeLineCoords(center, orientation).map((q) => `${q.r},${q.c}`));
+  const nextBars = (state.barricades ?? []).filter((b) => !lineKeys.has(`${b.r},${b.c}`));
+  const nextForts = (state.fortifications ?? []).filter((f) => !lineKeys.has(`${f.r},${f.c}`));
+  const destroyed =
+    (state.barricades ?? []).length - nextBars.length + ((state.fortifications ?? []).length - nextForts.length);
+  let stunnedCount = 0;
+
+  const nextPieces = state.pieces.map((p) => {
+    if (p.uid === caster.uid) return consumeNewPackSpell(p, 'earthquake');
+    if (lineKeys.has(`${p.r},${p.c}`) && p.type !== 'griffon' && !p.isLeader) {
+      let cur: BattlePiece = { ...p };
+      if (cur.type === 'heavy_crossbowman' && cur.entrenched) cur.entrenched = false;
+      if (cur.type === 'mortar') cur.mortarMovedLastTurn = true;
+      const roll = rollD20() + getBannerD20Modifier(state, p) + frailtyMod(p);
+      if (roll < EARTHQUAKE_DC) {
+        cur.stunnedTurns = Math.max(cur.stunnedTurns ?? 0, 2);
+        stunnedCount++;
+      }
+      return cur;
+    }
+    return p;
+  });
+
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    center,
+    nextPieces,
+    { barricades: nextBars, fortifications: nextForts },
+    `${actor} викликає Землетрус біля ${formatCoord(center.r, center.c)}: зруйновано укріплень — ${destroyed}, приголомшено — ${stunnedCount} (d20 < ${EARTHQUAKE_DC}).`,
+    'special',
+    recordLog
+  );
+}
+
+// 7. FRAILTY CURSE (Прокляття крихкості — Necromancer / Alchemist / Archmage)
+export function getFrailtyCurseTargets(state: BattleState, casterUid: string): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'frailty_curse')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const enemy = oppositeSide(caster.side);
+  const out: Coord[] = [];
+  for (const p of state.pieces) {
+    if (p.side !== enemy || p.isLeader || (p.invisibleTurns ?? 0) > 0) continue;
+    if (Math.max(Math.abs(p.r - caster.r), Math.abs(p.c - caster.c)) <= range) {
+      out.push({ r: p.r, c: p.c });
+    }
+  }
+  return out;
+}
+
+export function applyFrailtyCurse(state: BattleState, casterUid: string, targetCoord: Coord, recordLog = true): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'frailty_curse')) return state;
+  const enemy = oppositeSide(caster.side);
+  const target = state.pieces.find(
+    (p) => p.side === enemy && !p.isLeader && p.r === targetCoord.r && p.c === targetCoord.c
+  );
+  if (!target) return state;
+  const nextPieces = state.pieces.map((p) => {
+    if (p.uid === caster.uid) return consumeNewPackSpell(p, 'frailty_curse');
+    if (p.uid === target.uid) return { ...p, frailtyTurns: 4 };
+    return p;
+  });
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    targetCoord,
+    nextPieces,
+    {},
+    `${actor} проклинає ${PIECE_DEFS[target.type].name} Крихкістю на 3 ходи (-3 d20, без Стіни щитів, +1 шкода).`,
+    'special',
+    recordLog
+  );
+}
+
+// 8. HOLY PURGE (Вогонь святого очищення 3x3 — Cleric / Inquisitor / Archmage)
+export function getHolyPurgeTargets(state: BattleState, casterUid: string): Coord[] {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'holy_purge')) return [];
+  const grid = buildBoardGrid(state.pieces);
+  if (isKingInCheck(grid, state.pieces, caster.side, state.barricades, state.webZones, state.slowZones, state.rivers, state.bridges, state.fortifications)) {
+    return [];
+  }
+  const range = 4 + getHillRangeBonus(caster, state.hills);
+  const out: Coord[] = [];
+  for (let dr = -range; dr <= range; dr++) {
+    for (let dc = -range; dc <= range; dc++) {
+      const r = caster.r + dr;
+      const c = caster.c + dc;
+      if (inBounds(r, c)) out.push({ r, c });
+    }
+  }
+  return out;
+}
+
+export function applyHolyPurge(state: BattleState, casterUid: string, center: Coord, recordLog = true): BattleState {
+  const caster = state.pieces.find((p) => p.uid === casterUid);
+  if (!caster || !canCastNewPackSpell(state, caster, 'holy_purge')) return state;
+  const enemy = oppositeSide(caster.side);
+  const inZone = (r: number, c: number) => Math.abs(r - center.r) <= 1 && Math.abs(c - center.c) <= 1;
+
+  const nextWeb = (state.webZones ?? []).filter((z) => !(z.side === enemy && inZone(z.r, z.c)));
+  const nextSlow = (state.slowZones ?? []).filter((z) => !(z.side === enemy && inZone(z.r, z.c)));
+  const nextFire = (state.fireZones ?? []).filter((z) => !(z.side === enemy && inZone(z.r, z.c)));
+
+  const nextPieces: BattlePiece[] = [];
+  let cleansed = 0;
+  let banishedSummons = 0;
+
+  for (const p of state.pieces) {
+    if (p.uid === caster.uid) {
+      nextPieces.push(consumeNewPackSpell(p, 'holy_purge'));
+      continue;
+    }
+    if (inZone(p.r, p.c)) {
+      if (p.side === caster.side) {
+        const hadDebuff =
+          Boolean(p.acidTurns || p.panicTurns || p.frailtyTurns || p.stunnedTurns || p.soulLinkTurns);
+        if (hadDebuff) cleansed++;
+        nextPieces.push({
+          ...p,
+          acidTurns: undefined,
+          panicTurns: undefined,
+          frailtyTurns: undefined,
+          stunnedTurns: undefined,
+          soulLinkTurns: undefined,
+          soulLinkUid: undefined,
+        });
+        continue;
+      }
+      if (p.side === enemy && p.isSummon) {
+        const roll = rollD20();
+        if (roll < HOLY_PURGE_DC) {
+          banishedSummons++;
+          continue;
+        }
+      }
+    }
+    nextPieces.push(p);
+  }
+
+  const actor = caster.side === 'player' ? `${PIECE_DEFS[caster.type].name} ${caster.name}` : PIECE_DEFS[caster.type].name;
+  return finalizeNewSpellTurn(
+    state,
+    caster,
+    center,
+    nextPieces,
+    { webZones: nextWeb, slowZones: nextSlow, fireZones: nextFire },
+    `${actor} запалює Вогонь очищення (3×3) на ${formatCoord(center.r, center.c)}: очищено союзників — ${cleansed}, розвіяно прикликів — ${banishedSummons}.`,
+    'special',
+    recordLog
+  );
+}
+

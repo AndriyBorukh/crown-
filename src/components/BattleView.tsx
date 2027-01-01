@@ -6,6 +6,7 @@ import {
   Ban,
   BookMarked,
   Clock,
+  CloudFog,
   Coins,
   Copy,
   Crosshair,
@@ -18,6 +19,7 @@ import {
   Hammer,
   HeartPulse,
   Hourglass,
+  Link2,
   ListOrdered,
   Lock,
   Mountain,
@@ -26,15 +28,19 @@ import {
   Play,
   RefreshCw,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Skull,
+  Snowflake,
   Sparkles,
   StepForward,
+  Sun,
   Swords,
   Target,
   Trash2,
   Undo2,
   Volume2,
+  VolumeX,
   Wand2,
   Wind,
   Wrench,
@@ -61,13 +67,20 @@ import {
   applyCastWard,
   applyChainLightning,
   applyCommandRetreat,
+  applyDarknessZone,
   applyDispelMagic,
+  applyEarthquake,
   applyEngineerBuildBridge,
   applyEngineerBuildFort,
   applyEngineerDemolish,
   applyEngineerReload,
+  applyFearAura,
   applyFireball,
+  applyFireThrow,
+  applyFrailtyCurse,
   applyHaste,
+  applyHolyPurge,
+  applyIceSheet,
   applyMagicArrow,
   applyMagicBolts,
   applyMagicStorm,
@@ -79,21 +92,29 @@ import {
   applyRangedAttack,
   applyRevive,
   applySanctuary,
+  applySilenceZone,
   applySlowSpell,
+  applySoulLink,
   applySummon,
   applyTelepathInvis,
   applyTelepathMindControl,
   applyTelepathStun,
   applyThunderwave,
+  applyToggleEntrench,
   applyToggleHornRhythm,
   applyTransposition,
   applyVampiricTouch,
   applyWallOfStone,
   applyWebSpell,
   BANISHMENT_DC,
+  canCastNewPackSpell,
+  canToggleEntrench,
   canToggleHornRhythm,
   CHAIN_LIGHTNING_DCS,
   COMMAND_DC,
+  EARTHQUAKE_DC,
+  FEAR_DC,
+  FIRE_DC,
   FIREBALL_DC,
   generateLegalMovesForPiece,
   getAcidArrowTargets,
@@ -104,13 +125,21 @@ import {
   getBarricadeSquares,
   getChainLightningTargets,
   getCommandRetreatTargets,
+  getDarknessZoneTargets,
   getDispelTargets,
+  getEarthquakeLineCoords,
+  getEarthquakeTargets,
   getEngineerBridgeSquares,
   getEngineerBuildFortCoord,
   getEngineerDemolishTargets,
   getEngineerReloadTargets,
+  getFearAuraTargets,
   getFireballOptions,
+  getFireThrowTargets,
+  getFrailtyCurseTargets,
   getHasteTargets,
+  getHolyPurgeTargets,
+  getIceSheetTargets,
   getMagicArrowTargets,
   getMagicBoltTargets,
   getMagicStormOptions,
@@ -118,13 +147,16 @@ import {
   getMistyStepSquares,
   getMortarShellTargets,
   getNecromancerSkeletonSources,
+  getPikemanDefenseDC,
   getPromotionChoices,
   getRangedTargets,
   getRevivableCaptured,
   getReviveSquares,
   getSanctuaryTargets,
   getShieldWallKeys,
+  getSilenceZoneTargets,
   getSlowCastTargets,
+  getSoulLinkTargets,
   getSummonSquares,
   getTelepathInvisTargets,
   getTelepathMindControlTargets,
@@ -138,14 +170,18 @@ import {
   getWallOfStoneTargets,
   getWardTargets,
   getWebCastTargets,
+  HOLY_PURGE_DC,
   isInInquisitorAura,
+  isLegionaryTestudoProtected,
   isMortarBraced,
+  isSilencedByZone,
   isSquareShieldWallProtected,
   MAGIC_STORM_DC,
   MORTAR_DC,
   needsPromotion,
   retreatBattle,
   SANCTUARY_DC,
+  SOUL_LINK_DC,
   THUNDERWAVE_DC,
   VAMPIRIC_DC,
   WARLOCK_BOLTS_DC,
@@ -154,10 +190,14 @@ import {
 import type {
   BattleBanner,
   BattleBarricade,
+  BattleDarknessZone,
+  BattleFireZone,
   BattleFortification,
+  BattleIceZone,
   BattleMine,
   BattlePiece,
   BattleReport,
+  BattleSilenceZone,
   BattleSlowZone,
   BattleState,
   BattleTrap,
@@ -245,6 +285,26 @@ const packSpellChargesFor = (p: BattlePiece, kind: SecondaryPackSpell): number =
   return spellChargesFor(p, kind);
 };
 
+type NewPackSpell =
+  | 'fear_aura'
+  | 'silence_zone'
+  | 'darkness_zone'
+  | 'ice_sheet'
+  | 'soul_link'
+  | 'earthquake'
+  | 'frailty_curse'
+  | 'holy_purge';
+
+const newPackSpellChargesFor = (p: BattlePiece, kind: NewPackSpell): number => {
+  if (p.type === 'archmage') return p.archmageSpellsLeft?.[kind] ?? 0;
+  const native = p.packSpellsLeft?.[kind] ?? 0;
+  const bonus = p.bonusSpell === kind ? p.bonusSpellChargesLeft ?? 0 : 0;
+  return native + bonus;
+};
+
+const hasNewPackSpellCharges = (p: BattlePiece | null, kind: NewPackSpell): boolean =>
+  Boolean(p && (p.stunnedTurns ?? 0) === 0 && newPackSpellChargesFor(p, kind) > 0);
+
 type PlayerAbilityMode =
   | { kind: 'revive'; capturedUid: string }
   | { kind: 'ranged' }
@@ -282,6 +342,15 @@ type PlayerAbilityMode =
   | { kind: 'engineer_demolish' }
   | { kind: 'engineer_reload' }
   | { kind: 'mortar_shell' }
+  | { kind: 'fire_throw' }
+  | { kind: 'fear_aura' }
+  | { kind: 'silence_zone' }
+  | { kind: 'darkness_zone' }
+  | { kind: 'ice_sheet' }
+  | { kind: 'soul_link' }
+  | { kind: 'earthquake' }
+  | { kind: 'frailty_curse' }
+  | { kind: 'holy_purge' }
   | null;
 
 interface PlannedMoveItem {
@@ -453,6 +522,54 @@ export const BattleView: React.FC<BattleViewProps> = ({
     }
     return map;
   }, [battle.slowZones]);
+
+  const fireCellMap = useMemo(() => {
+    const map = new Map<string, BattleFireZone>();
+    for (const fz of battle.fireZones ?? []) {
+      map.set(`${fz.r},${fz.c}`, fz);
+    }
+    return map;
+  }, [battle.fireZones]);
+
+  const silenceCellMap = useMemo(() => {
+    const map = new Map<string, BattleSilenceZone>();
+    for (const z of battle.silenceZones ?? []) {
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const sr = z.r + dr;
+          const sc = z.c + dc;
+          if (sr >= 0 && sr < BOARD_ROWS && sc >= 0 && sc < BOARD_COLS) {
+            map.set(`${sr},${sc}`, z);
+          }
+        }
+      }
+    }
+    return map;
+  }, [battle.silenceZones]);
+
+  const darknessCellMap = useMemo(() => {
+    const map = new Map<string, BattleDarknessZone>();
+    for (const z of battle.darknessZones ?? []) {
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const sr = z.r + dr;
+          const sc = z.c + dc;
+          if (sr >= 0 && sr < BOARD_ROWS && sc >= 0 && sc < BOARD_COLS) {
+            map.set(`${sr},${sc}`, z);
+          }
+        }
+      }
+    }
+    return map;
+  }, [battle.darknessZones]);
+
+  const iceCellMap = useMemo(() => {
+    const map = new Map<string, BattleIceZone>();
+    for (const z of battle.iceZones ?? []) {
+      map.set(`${z.r},${z.c}`, z);
+    }
+    return map;
+  }, [battle.iceZones]);
 
   const fortByPos = useMemo(() => {
     const map = new Map<string, BattleFortification>();
@@ -964,6 +1081,75 @@ export const BattleView: React.FC<BattleViewProps> = ({
     return getMortarShellTargets(battle, inspectedPiece.uid);
   }, [battle, inspectedPiece, isPlayerTurnActive]);
 
+  const fireThrowTargets = useMemo(() => {
+    if (
+      !inspectedPiece ||
+      inspectedPiece.side !== 'player' ||
+      inspectedPiece.type !== 'fire_thrower' ||
+      inspectedPiece.rangedAttacksLeft <= 0 ||
+      !isPlayerTurnActive
+    ) {
+      return [];
+    }
+    return getFireThrowTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const fearTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'fear_aura') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getFearAuraTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const silenceTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'silence_zone') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getSilenceZoneTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const darknessTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'darkness_zone') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getDarknessZoneTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const iceTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'ice_sheet') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getIceSheetTargets(battle, inspectedPiece.uid, wallOrientation);
+  }, [battle, inspectedPiece, isPlayerTurnActive, wallOrientation]);
+
+  const soulLinkTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'soul_link') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getSoulLinkTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const earthquakeTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'earthquake') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getEarthquakeTargets(battle, inspectedPiece.uid, wallOrientation);
+  }, [battle, inspectedPiece, isPlayerTurnActive, wallOrientation]);
+
+  const frailtyTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'frailty_curse') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getFrailtyCurseTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
+  const holyPurgeTargets = useMemo(() => {
+    if (!inspectedPiece || inspectedPiece.side !== 'player' || !canCastNewPackSpell(battle, inspectedPiece, 'holy_purge') || !isPlayerTurnActive) {
+      return [];
+    }
+    return getHolyPurgeTargets(battle, inspectedPiece.uid);
+  }, [battle, inspectedPiece, isPlayerTurnActive]);
+
   const abilityTargetSet = useMemo(() => {
     const set = new Set<string>();
     if (!abilityMode || battle.activeHastedUid) return set;
@@ -1036,6 +1222,24 @@ export const BattleView: React.FC<BattleViewProps> = ({
       for (const sq of engineerReloadTargets) set.add(`${sq.r},${sq.c}`);
     } else if (abilityMode.kind === 'mortar_shell') {
       for (const sq of mortarShellTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'fire_throw') {
+      for (const sq of fireThrowTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'fear_aura') {
+      for (const sq of fearTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'silence_zone') {
+      for (const sq of silenceTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'darkness_zone') {
+      for (const sq of darknessTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'ice_sheet') {
+      for (const sq of iceTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'soul_link') {
+      for (const sq of soulLinkTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'earthquake') {
+      for (const sq of earthquakeTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'frailty_curse') {
+      for (const sq of frailtyTargets) set.add(`${sq.r},${sq.c}`);
+    } else if (abilityMode.kind === 'holy_purge') {
+      for (const sq of holyPurgeTargets) set.add(`${sq.r},${sq.c}`);
     }
     return set;
   }, [
@@ -1072,6 +1276,15 @@ export const BattleView: React.FC<BattleViewProps> = ({
     engineerDemolishTargets,
     engineerReloadTargets,
     mortarShellTargets,
+    fireThrowTargets,
+    fearTargets,
+    silenceTargets,
+    darknessTargets,
+    iceTargets,
+    soulLinkTargets,
+    earthquakeTargets,
+    frailtyTargets,
+    holyPurgeTargets,
   ]);
 
   const stormBandPreviewSet = useMemo(() => {
@@ -1097,7 +1310,11 @@ export const BattleView: React.FC<BattleViewProps> = ({
     if (
       (abilityMode?.kind === 'web_spell' ||
         abilityMode?.kind === 'slow' ||
-        abilityMode?.kind === 'mortar_shell') &&
+        abilityMode?.kind === 'mortar_shell' ||
+        abilityMode?.kind === 'fear_aura' ||
+        abilityMode?.kind === 'silence_zone' ||
+        abilityMode?.kind === 'darkness_zone' ||
+        abilityMode?.kind === 'holy_purge') &&
       hoveredStormCenter
     ) {
       for (let dr = -1; dr <= 1; dr++) {
@@ -1111,8 +1328,16 @@ export const BattleView: React.FC<BattleViewProps> = ({
       }
       return set;
     }
-    if (abilityMode?.kind === 'wall_of_stone' && hoveredStormCenter) {
+    if ((abilityMode?.kind === 'wall_of_stone' || abilityMode?.kind === 'ice_sheet') && hoveredStormCenter) {
       for (const sq of getWallLineCoords(hoveredStormCenter, wallOrientation)) {
+        if (sq.r >= 0 && sq.r < BOARD_ROWS && sq.c >= 0 && sq.c < BOARD_COLS) {
+          set.add(`${sq.r},${sq.c}`);
+        }
+      }
+      return set;
+    }
+    if (abilityMode?.kind === 'earthquake' && hoveredStormCenter) {
+      for (const sq of getEarthquakeLineCoords(hoveredStormCenter, wallOrientation)) {
         if (sq.r >= 0 && sq.r < BOARD_ROWS && sq.c >= 0 && sq.c < BOARD_COLS) {
           set.add(`${sq.r},${sq.c}`);
         }
@@ -1306,6 +1531,46 @@ export const BattleView: React.FC<BattleViewProps> = ({
       } else if (action.kind === 'horn_rhythm') {
         nextState = applyToggleHornRhythm(battle, action.hornUid, true);
         soundEngine.playMove();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'entrench_toggle') {
+        nextState = applyToggleEntrench(battle, action.unitUid, true);
+        soundEngine.playMove();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'fire_throw') {
+        nextState = applyFireThrow(battle, action.unitUid, action.target, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'fear_aura') {
+        nextState = applyFearAura(battle, action.casterUid, action.center, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'silence_zone') {
+        nextState = applySilenceZone(battle, action.casterUid, action.center, true);
+        soundEngine.playRevive();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'darkness_zone') {
+        nextState = applyDarknessZone(battle, action.casterUid, action.center, true);
+        soundEngine.playRevive();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'ice_sheet') {
+        nextState = applyIceSheet(battle, action.casterUid, action.center, action.orientation, true);
+        soundEngine.playMove();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'soul_link') {
+        nextState = applySoulLink(battle, action.casterUid, action.target, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'earthquake') {
+        nextState = applyEarthquake(battle, action.casterUid, action.center, action.orientation, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'frailty_curse') {
+        nextState = applyFrailtyCurse(battle, action.casterUid, action.target, true);
+        soundEngine.playCapture();
+        if (nextState.inCheck) soundEngine.playCheck();
+      } else if (action.kind === 'holy_purge') {
+        nextState = applyHolyPurge(battle, action.casterUid, action.center, true);
+        soundEngine.playRevive();
         if (nextState.inCheck) soundEngine.playCheck();
       } else {
         nextState = applyMagicBolts(battle, action.warlockUid, action.target, true);
@@ -1736,6 +2001,78 @@ export const BattleView: React.FC<BattleViewProps> = ({
       soundEngine.playCapture();
       if (nextState.inCheck) soundEngine.playCheck();
       finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'fire_throw') {
+      const nextState = applyFireThrow(battle, selectedPiece.uid, coord, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'fear_aura') {
+      const nextState = applyFearAura(battle, selectedPiece.uid, coord, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'silence_zone') {
+      const nextState = applySilenceZone(battle, selectedPiece.uid, coord, true);
+      soundEngine.playRevive();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'darkness_zone') {
+      const nextState = applyDarknessZone(battle, selectedPiece.uid, coord, true);
+      soundEngine.playRevive();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'ice_sheet') {
+      const nextState = applyIceSheet(battle, selectedPiece.uid, coord, wallOrientation, true);
+      soundEngine.playMove();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'soul_link') {
+      const nextState = applySoulLink(battle, selectedPiece.uid, coord, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'earthquake') {
+      const nextState = applyEarthquake(battle, selectedPiece.uid, coord, wallOrientation, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'frailty_curse') {
+      const nextState = applyFrailtyCurse(battle, selectedPiece.uid, coord, true);
+      soundEngine.playCapture();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
+      return;
+    }
+
+    if (abilityMode.kind === 'holy_purge') {
+      const nextState = applyHolyPurge(battle, selectedPiece.uid, coord, true);
+      soundEngine.playRevive();
+      if (nextState.inCheck) soundEngine.playCheck();
+      finishPlayerAction(nextState);
     }
   };
 
@@ -2136,9 +2473,29 @@ export const BattleView: React.FC<BattleViewProps> = ({
                 'Оберіть суміжну союзну мортиру (закріпить лафет і +1 залп) або стрільця (+1 постріл).'}
               {abilityMode.kind === 'mortar_shell' &&
                 `Оберіть ціль на відстані 3–6 (на пагорбі +1): 3×3 залп мортири ігнорує редут, руйнує укріплення та сіє осколки (Скл. ${MORTAR_DC} / 14).`}
+              {abilityMode.kind === 'fire_throw' &&
+                `Оберіть клітинку в радіусі 2 (на пагорбі +1): спалює ворожі загородження/редути, збиває окоп і лафет та залишає вогонь на 2 ходи (d20 < ${FIRE_DC}).`}
+              {abilityMode.kind === 'fear_aura' &&
+                `Оберіть центр Жаху 3×3 (рад. 4): вороги (крім лідерів, берсерків і під прапором) при d20 < ${FEAR_DC} тікають на 1 кл. назад і впадають у паніку на 2 ходи.`}
+              {abilityMode.kind === 'silence_zone' &&
+                'Оберіть центр Безмов’я 3×3 (рад. 4): на 2 раунди блокує закляття, порох (аркебуза/пластун), магічну стрілу і залп мортири.'}
+              {abilityMode.kind === 'darkness_zone' &&
+                'Оберіть центр Завіси темряви 3×3 (рад. 4): на 2 раунди блокує всі дальні постріли в зону, із зони та крізь неї.'}
+              {abilityMode.kind === 'ice_sheet' &&
+                `Оберіть центр Ожеледиці (3 кл., орієнтація: ${wallOrientation === 'h' ? '↔ Гориз.' : '↕ Верт.'}): гасить вогонь; не-летючі фігури ковзають на 1 кл. далі.`}
+              {abilityMode.kind === 'soul_link' &&
+                `Оберіть ворога (крім лідера) з сусіднім ворогом: пов’язує пару на 2 ходи — при ударі по одному другий перевіряє d20 < ${SOUL_LINK_DC} на каскадну шкоду.`}
+              {abilityMode.kind === 'earthquake' &&
+                `Оберіть центр Землетрусу (4 кл., ${wallOrientation === 'h' ? '↔ Гориз.' : '↕ Верт.'}): руйнує редути й барикади, збиває окоп/лафет і приголомшує (d20 < ${EARTHQUAKE_DC}).`}
+              {abilityMode.kind === 'frailty_curse' &&
+                'Оберіть ворога (рад. 4): Прокляття крихкості (-3 до d20, вимикає стіну щитів/черепаху/відступ щитом і +1 шкоди) на 2 ходи.'}
+              {abilityMode.kind === 'holy_purge' &&
+                `Оберіть центр Вогню очищення 3×3 (рад. 4): знімає дебафи з союзників, прибирає ворожі зони та розвіює прикликів (d20 < ${HOLY_PURGE_DC}).`}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
-              {abilityMode.kind === 'wall_of_stone' && (
+              {(abilityMode.kind === 'wall_of_stone' ||
+                abilityMode.kind === 'ice_sheet' ||
+                abilityMode.kind === 'earthquake') && (
                 <button
                   type="button"
                   onClick={() => setWallOrientation((prev) => (prev === 'h' ? 'v' : 'h'))}
@@ -2190,6 +2547,10 @@ export const BattleView: React.FC<BattleViewProps> = ({
                 const isHill = hillSet.has(key);
                 const webZone = webCellMap.get(key);
                 const slowZone = slowCellMap.get(key);
+                const fireZone = fireCellMap.get(key);
+                const silenceZone = silenceCellMap.get(key);
+                const darknessZone = darknessCellMap.get(key);
+                const iceZone = iceCellMap.get(key);
                 const isShieldWall = shieldWallKeys.has(key);
                 const droppedBanner = droppedBannerByPos.get(key);
                 const inInspectedAura = inspectedAuraSet.has(key);
@@ -2221,7 +2582,11 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     abilityMode?.kind === 'haste' ||
                     abilityMode?.kind === 'slow' ||
                     abilityMode?.kind === 'wall_of_stone' ||
-                    abilityMode?.kind === 'mirror_image');
+                    abilityMode?.kind === 'mirror_image' ||
+                    abilityMode?.kind === 'silence_zone' ||
+                    abilityMode?.kind === 'darkness_zone' ||
+                    abilityMode?.kind === 'ice_sheet' ||
+                    abilityMode?.kind === 'holy_purge');
                 const isHostileAbilityTarget =
                   isAbilityTarget &&
                   (abilityMode?.kind === 'ranged' ||
@@ -2239,7 +2604,12 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     abilityMode?.kind === 'vampiric_touch' ||
                     abilityMode?.kind === 'banishment' ||
                     abilityMode?.kind === 'engineer_demolish' ||
-                    abilityMode?.kind === 'mortar_shell');
+                    abilityMode?.kind === 'mortar_shell' ||
+                    abilityMode?.kind === 'fire_throw' ||
+                    abilityMode?.kind === 'fear_aura' ||
+                    abilityMode?.kind === 'soul_link' ||
+                    abilityMode?.kind === 'earthquake' ||
+                    abilityMode?.kind === 'frailty_curse');
                 const isStormBand = stormBandPreviewSet.has(key);
 
                 const isLastMoveFrom =
@@ -2323,7 +2693,13 @@ export const BattleView: React.FC<BattleViewProps> = ({
                           abilityMode?.kind === 'web_spell' ||
                           abilityMode?.kind === 'slow' ||
                           abilityMode?.kind === 'wall_of_stone' ||
-                          abilityMode?.kind === 'mortar_shell') &&
+                          abilityMode?.kind === 'mortar_shell' ||
+                          abilityMode?.kind === 'fear_aura' ||
+                          abilityMode?.kind === 'silence_zone' ||
+                          abilityMode?.kind === 'darkness_zone' ||
+                          abilityMode?.kind === 'ice_sheet' ||
+                          abilityMode?.kind === 'earthquake' ||
+                          abilityMode?.kind === 'holy_purge') &&
                         isAbilityTarget
                       ) {
                         setHoveredStormCenter({ r, c });
@@ -2503,6 +2879,46 @@ export const BattleView: React.FC<BattleViewProps> = ({
                           strokeDasharray="2 2"
                         />
                       </svg>
+                    )}
+
+                    {/* Fire Thrower Burning Pitch Zone Overlay */}
+                    {fireZone && (
+                      <div
+                        className="pointer-events-none absolute inset-0 flex items-end justify-start bg-gradient-to-t from-[#E85D1A]/40 via-[#F28C28]/18 to-transparent ring-1 ring-inset ring-[#F59B38]/65"
+                        aria-hidden="true"
+                      >
+                        <Flame className="m-0.5 h-3 w-3 text-[#FFD06B] drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]" />
+                      </div>
+                    )}
+
+                    {/* Silence Zone Overlay */}
+                    {silenceZone && (
+                      <div
+                        className="pointer-events-none absolute inset-0 border border-dashed border-[#A69CC8]/70 bg-[#5C5482]/22"
+                        aria-hidden="true"
+                      >
+                        <VolumeX className="m-0.5 h-2.5 w-2.5 text-[#D8D0F5]/80 drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]" />
+                      </div>
+                    )}
+
+                    {/* Darkness Zone Smoke Veil Overlay */}
+                    {darknessZone && (
+                      <div
+                        className="pointer-events-none absolute inset-0 bg-[#0A0C14]/60 ring-1 ring-inset ring-[#465178]/60"
+                        aria-hidden="true"
+                      >
+                        <CloudFog className="m-0.5 h-2.5 w-2.5 text-[#9EA9CC]/75" />
+                      </div>
+                    )}
+
+                    {/* Ice Sheet Overlay */}
+                    {iceZone && (
+                      <div
+                        className="pointer-events-none absolute inset-0 flex items-start justify-end bg-gradient-to-br from-[#A6E8FA]/35 via-[#6BC8E8]/22 to-[#3FA3CC]/30 ring-1 ring-inset ring-[#9AEBFF]/75"
+                        aria-hidden="true"
+                      >
+                        <Snowflake className="m-0.5 h-2.5 w-2.5 text-[#E8FAFF] drop-shadow-[0_1px_2px_rgba(0,0,0,0.6)]" />
+                      </div>
                     )}
 
                     {/* Player Trap Marker (hidden from enemy, visible to player) */}
@@ -2758,6 +3174,30 @@ export const BattleView: React.FC<BattleViewProps> = ({
                             Л
                           </span>
                         )}
+                        {occ.type === 'heavy_crossbowman' && occ.entrenched && (
+                          <span
+                            className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#6FB990] font-mono text-[8px] font-bold text-[#081C11] ring-1 ring-[#140E08]"
+                            title="Окопаний за павезою: захист від стріл, може стріляти, не рухається"
+                          >
+                            О
+                          </span>
+                        )}
+                        {occ.type === 'arquebusier' && (occ.reloadingTurns ?? 0) > 0 && (
+                          <span
+                            className="pointer-events-none absolute bottom-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#E59247] font-mono text-[8px] font-bold text-[#1D1004] ring-1 ring-[#140E08]"
+                            title="Перезарядка аркебузи — постріл стане доступний наступного ходу"
+                          >
+                            З
+                          </span>
+                        )}
+                        {occ.shieldBroken && (
+                          <span
+                            className="pointer-events-none absolute bottom-0.5 left-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#B84A39] font-mono text-[8px] font-bold text-[#FFF2EC] ring-1 ring-[#140E08]"
+                            title="Щит / павезу зламано пілумом назавжди"
+                          >
+                            Щ
+                          </span>
+                        )}
                         {(occ.fatiguedTurns ?? 0) > 0 && (
                           <span
                             className="pointer-events-none absolute top-0.5 left-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#9D8563] font-mono text-[8px] font-bold text-[#19120A] ring-1 ring-[#140E08]"
@@ -2765,6 +3205,28 @@ export const BattleView: React.FC<BattleViewProps> = ({
                           >
                             В
                           </span>
+                        )}
+                        {(occ.panicTurns ?? 0) > 0 && (
+                          <span
+                            className="pointer-events-none absolute top-0.5 left-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#D960A4] font-mono text-[8px] font-bold text-[#FFF2FA] ring-1 ring-[#140E08]"
+                            title={`Паніка (${occ.panicTurns} ход.): не може атакувати, стріляти й чаклувати`}
+                          >
+                            Ж
+                          </span>
+                        )}
+                        {(occ.frailtyTurns ?? 0) > 0 && (
+                          <span
+                            className="pointer-events-none absolute top-0.5 right-0.5 flex h-3 w-3 items-center justify-center rounded-sm bg-[#8C52D9] font-mono text-[8px] font-bold text-[#F5EEFF] ring-1 ring-[#140E08]"
+                            title={`Крихкість (${occ.frailtyTurns} ход.): -3 d20, без щита й черепахи, +1 шкоди`}
+                          >
+                            К
+                          </span>
+                        )}
+                        {(occ.soulLinkTurns ?? 0) > 0 && (
+                          <span
+                            className="pointer-events-none absolute inset-0 rounded-full ring-2 ring-[#B847E0]/75"
+                            title={`Кайдани душі (${occ.soulLinkTurns} ход.)`}
+                          />
                         )}
                       </div>
                     )}
@@ -3016,6 +3478,111 @@ export const BattleView: React.FC<BattleViewProps> = ({
                       : 'Лафет розхитаний після переміщення: стрільба можлива після простою 1 хід або перезаряджання інженером.'}
                   </p>
                 )}
+                {inspectedPiece.type === 'heavy_crossbowman' && (
+                  <p
+                    className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
+                      inspectedPiece.entrenched
+                        ? 'border-[#45684C] bg-[#142217] text-[#BFE8C7]'
+                        : 'border-[#7A5E2E] bg-[#241C10] text-[#EBD6A8]'
+                    }`}
+                  >
+                    {inspectedPiece.entrenched
+                      ? 'Окопаний за павезою: повний захист від стріл (від магічних d20 ≥ 10), нерухомий, дальність 6 кл. (+1 на пагорбі).'
+                      : 'Похідний лад: може рухатись як піхотинець, але для стрільби потрібно спершу окопатися.'}
+                  </p>
+                )}
+                {inspectedPiece.type === 'arquebusier' && (
+                  <p
+                    className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
+                      (inspectedPiece.reloadingTurns ?? 0) > 0
+                        ? 'border-[#7A4D28] bg-[#26170C] text-[#F2BF8F]'
+                        : 'border-[#45684C] bg-[#142217] text-[#BFE8C7]'
+                    }`}
+                  >
+                    {(inspectedPiece.reloadingTurns ?? 0) > 0
+                      ? 'Перезарядка ствола: постріл доступний через 1 хід (Інженер може перезарядити миттєво).'
+                      : 'Заряджено: бронебійний постріл на 5 кл. (+1 на пагорбі) ігнорує щити, павезу й знімає 2 од. броні.'}
+                  </p>
+                )}
+                {inspectedPiece.type === 'pikeman' && (
+                  <p className="rounded border border-[#4D5A6E] bg-[#141A24] px-2.5 py-1.5 text-xs font-medium text-[#CBD8EB] tabular-nums">
+                    Стіна пік проти кінноти й тарана: d20 ≥ {getPikemanDefenseDC(battle.pieces, inspectedPiece)}{' '}
+                    {getPikemanDefenseDC(battle.pieces, inspectedPiece) > 12
+                      ? '(посилено сусіднім пікінером / щитником).'
+                      : '(+2 DC поруч із пікінером або щитником).'}
+                  </p>
+                )}
+                {inspectedPiece.type === 'slinger' && (
+                  <p className="rounded border border-[#5D533C] bg-[#1E1A12] px-2.5 py-1.5 text-xs font-medium text-[#E7D8B6]">
+                    Праща (5 кл. з пагорба): збиває окоп арбалетчика, лафет мортири та приголомшує щитників / броню.
+                  </p>
+                )}
+                {inspectedPiece.type === 'cossack_plastun' && (
+                  <p className="rounded border border-[#3B5E6E] bg-[#121F26] px-2.5 py-1.5 text-xs font-medium text-[#BEE2F2]">
+                    Форсує річки вбрід; після кожного пострілу автоматично відходить на 1 клітинку назад.
+                  </p>
+                )}
+                {inspectedPiece.type === 'legionary' && (
+                  <p
+                    className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
+                      isLegionaryTestudoProtected(battle.pieces, inspectedPiece)
+                        ? 'border-[#8A6D33] bg-[#241C0E] text-[#F2D99B]'
+                        : 'border-[#5D4C2F] bg-[#1C160F] text-[#DFC88E]'
+                    }`}
+                  >
+                    {isLegionaryTestudoProtected(battle.pieces, inspectedPiece)
+                      ? 'Черепаха активна: +3 DC проти ворожих стріл (поруч союзний Легіонер). Пілум ламає щит / павезу.'
+                      : '1 пілум на 2 кл. (+1 на пагорбі): назавжди ламає щит Щитника чи павезу окопаного арбалетчика. Поруч із Легіонером — Черепаха (+3 DC).'}
+                  </p>
+                )}
+                {inspectedPiece.type === 'doppelsoeldner' && (
+                  <p className="rounded border border-[#6E443B] bg-[#241411] px-2.5 py-1.5 text-xs font-medium text-[#F2C5BC]">
+                    Прорив ладу: б’є прямо й по діагоналі вперед, ігнорує ворожі редути та відступ щитом Щитника.
+                  </p>
+                )}
+                {inspectedPiece.type === 'berserker' && (
+                  <p
+                    className={`rounded border px-2.5 py-1.5 text-xs font-medium ${
+                      (inspectedPiece.hitsLeft ?? 1) === 1
+                        ? 'border-[#9C3B31] bg-[#2A110E] text-[#FFC0B8]'
+                        : 'border-[#6E4B35] bg-[#221710] text-[#ECC9A8]'
+                    }`}
+                  >
+                    {(inspectedPiece.hitsLeft ?? 1) === 1
+                      ? 'Шал (поранений!): наступний удар у ближньому бою ігнорує відступ щитом ворога. Імунний до страху, відкидання й пращі.'
+                      : 'Шал: витримує 2 удари, імунний до страху, відкидання (Громова хвиля, таран) і приголомшення пращею.'}
+                  </p>
+                )}
+                {inspectedPiece.type === 'fire_thrower' && (
+                  <p className="rounded border border-[#8A4C24] bg-[#26150B] px-2.5 py-1.5 text-xs font-medium text-[#F7C794]">
+                    Кидає смолу на 2 кл. (+1 на пагорбі): спалює загородження й редути, збиває окоп / лафет і залишає вогонь на 2 ходи (d20 &lt; {FIRE_DC}).
+                  </p>
+                )}
+                {inspectedPiece.shieldBroken && (
+                  <p className="rounded border border-[#8C382B] bg-[#28100C] px-2.5 py-1.5 text-xs font-medium text-[#F5B7AB]">
+                    Щит / павезу назавжди зламано пілумом — захист щитом і окопування недоступні.
+                  </p>
+                )}
+                {(inspectedPiece.panicTurns ?? 0) > 0 && (
+                  <p className="rounded border border-[#9E3F76] bg-[#29101E] px-2.5 py-1.5 text-xs font-medium text-[#FFBCE0]">
+                    Паніка ({inspectedPiece.panicTurns} ход.): може лише відходити, без атак, пострілів і заклять.
+                  </p>
+                )}
+                {(inspectedPiece.frailtyTurns ?? 0) > 0 && (
+                  <p className="rounded border border-[#6E3FA8] bg-[#1E112E] px-2.5 py-1.5 text-xs font-medium text-[#E2C9FF]">
+                    Прокляття крихкості ({inspectedPiece.frailtyTurns} ход.): -3 до d20, без стіни щитів/черепахи/відступу щитом, +1 шкоди.
+                  </p>
+                )}
+                {(inspectedPiece.soulLinkTurns ?? 0) > 0 && (
+                  <p className="rounded border border-[#8738A6] bg-[#24102B] px-2.5 py-1.5 text-xs font-medium text-[#F0C4FF]">
+                    Кайдани душі ({inspectedPiece.soulLinkTurns} ход.): при ураженні цієї фігури пов’язана ціль перевіряє d20 &lt; {SOUL_LINK_DC} на каскадну шкоду.
+                  </p>
+                )}
+                {isSilencedByZone(inspectedPiece, battle.silenceZones) && (
+                  <p className="rounded border border-[#63598A] bg-[#181524] px-2.5 py-1.5 text-xs font-medium text-[#D6CEF5]">
+                    Зона Безмов’я: закляття, порох (аркебуза / пластун), магічна стріла і залп мортири заблоковані.
+                  </p>
+                )}
                 {(inspectedPiece.type === 'banner_bearer' ||
                   inspectedPiece.hasBanner ||
                   inspectedPiece.type === 'hornblower' ||
@@ -3221,6 +3788,7 @@ export const BattleView: React.FC<BattleViewProps> = ({
 
                 {/* Archer / Crossbowman / Ranger / Arcane Archer Ranged Attack Trigger */}
                 {inspectedPiece.side === 'player' &&
+                  inspectedPiece.type !== 'fire_thrower' &&
                   inspectedPiece.rangedAttacksLeft > 0 &&
                   canUseSpecialActions && (
                     <div className="space-y-2 border-t border-[#2A231C] pt-3">
@@ -3241,13 +3809,55 @@ export const BattleView: React.FC<BattleViewProps> = ({
                       >
                         <span className="inline-flex items-center gap-2 font-medium">
                           <Crosshair className="h-4 w-4 shrink-0 text-[#7ED8FF]" />
-                          Постріл (d20 ≥ {RANGED_HIT_DC}) ({inspectedPiece.rangedAttacksLeft})
+                          {inspectedPiece.type === 'legionary'
+                            ? `Кинути пілум (d20 ≥ ${RANGED_HIT_DC}) (${inspectedPiece.rangedAttacksLeft})`
+                            : `Постріл (d20 ≥ ${RANGED_HIT_DC}) (${inspectedPiece.rangedAttacksLeft})`}
                         </span>
                         <span className="font-mono text-[11px]">
                           {rangedTargets.length > 0
                             ? abilityMode?.kind === 'ranged'
                               ? 'Оберіть ціль'
                               : `${rangedTargets.length} ціл.`
+                            : inspectedPiece.type === 'heavy_crossbowman' && !inspectedPiece.entrenched
+                              ? 'Потрібен окоп'
+                              : inspectedPiece.type === 'arquebusier' && (inspectedPiece.reloadingTurns ?? 0) > 0
+                                ? 'Перезарядка'
+                                : 'Немає цілей'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                {/* Fire Thrower Pitch Pot Trigger */}
+                {inspectedPiece.side === 'player' &&
+                  inspectedPiece.type === 'fire_thrower' &&
+                  inspectedPiece.rangedAttacksLeft > 0 &&
+                  canUseSpecialActions && (
+                    <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                      <button
+                        type="button"
+                        disabled={fireThrowTargets.length === 0}
+                        onClick={() => {
+                          setSelectedUid(inspectedPiece.uid);
+                          setAbilityMode(abilityMode?.kind === 'fire_throw' ? null : { kind: 'fire_throw' });
+                        }}
+                        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          abilityMode?.kind === 'fire_throw'
+                            ? 'border-[#F29A42] bg-[#361E0E] text-[#FFE8CE]'
+                            : fireThrowTargets.length > 0
+                              ? 'border-[#7E4720] bg-[#24150B] text-[#F5C898] hover:bg-[#301C0E]'
+                              : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <Flame className="h-4 w-4 shrink-0 text-[#F59B38]" />
+                          Кинути смолу (d20 &lt; {FIRE_DC}) ({inspectedPiece.rangedAttacksLeft})
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {fireThrowTargets.length > 0
+                            ? abilityMode?.kind === 'fire_throw'
+                              ? 'Оберіть клітинку'
+                              : `${fireThrowTargets.length} кл.`
                             : 'Немає цілей'}
                         </span>
                       </button>
@@ -4499,6 +5109,305 @@ export const BattleView: React.FC<BattleViewProps> = ({
                     </div>
                   )}
 
+                {/* 8 New Spells */}
+                {inspectedPiece.side === 'player' && canUseSpecialActions && (
+                  <>
+                    {hasNewPackSpellCharges(inspectedPiece, 'fear_aura') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={fearTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setHoveredStormCenter(null);
+                            setAbilityMode(abilityMode?.kind === 'fear_aura' ? null : { kind: 'fear_aura' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'fear_aura'
+                              ? 'border-[#E068A8] bg-[#361626] text-[#FFE8F4]'
+                              : fearTargets.length > 0
+                                ? 'border-[#733256] bg-[#26111D] text-[#F5C6DE] hover:bg-[#301625]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Ghost className="h-4 w-4 shrink-0 text-[#F282C0]" />
+                            Жах 3×3 ({newPackSpellChargesFor(inspectedPiece, 'fear_aura')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : fearTargets.length > 0
+                                  ? abilityMode?.kind === 'fear_aura'
+                                    ? 'Оберіть центр'
+                                    : `${fearTargets.length} ціл.`
+                                  : 'Немає цілей'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'silence_zone') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={silenceTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setHoveredStormCenter(null);
+                            setAbilityMode(abilityMode?.kind === 'silence_zone' ? null : { kind: 'silence_zone' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'silence_zone'
+                              ? 'border-[#A69CC8] bg-[#232036] text-[#F0ECFF]'
+                              : silenceTargets.length > 0
+                                ? 'border-[#4D456E] bg-[#181624] text-[#D8D0F5] hover:bg-[#201D30]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <VolumeX className="h-4 w-4 shrink-0 text-[#BEB4E8]" />
+                            Безмов’я 3×3 ({newPackSpellChargesFor(inspectedPiece, 'silence_zone')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : silenceTargets.length > 0
+                                  ? abilityMode?.kind === 'silence_zone'
+                                    ? 'Оберіть центр'
+                                    : 'Готово'
+                                  : 'Недоступно'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'darkness_zone') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={darknessTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setHoveredStormCenter(null);
+                            setAbilityMode(abilityMode?.kind === 'darkness_zone' ? null : { kind: 'darkness_zone' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'darkness_zone'
+                              ? 'border-[#7E8DB8] bg-[#181E2E] text-[#E6ECFF]'
+                              : darknessTargets.length > 0
+                                ? 'border-[#3C4663] bg-[#121622] text-[#C8D1EB] hover:bg-[#191F30]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <CloudFog className="h-4 w-4 shrink-0 text-[#9EA9CC]" />
+                            Завіса темряви 3×3 ({newPackSpellChargesFor(inspectedPiece, 'darkness_zone')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : darknessTargets.length > 0
+                                  ? abilityMode?.kind === 'darkness_zone'
+                                    ? 'Оберіть центр'
+                                    : 'Готово'
+                                  : 'Недоступно'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'ice_sheet') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={iceTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setHoveredStormCenter(null);
+                            setAbilityMode(abilityMode?.kind === 'ice_sheet' ? null : { kind: 'ice_sheet' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'ice_sheet'
+                              ? 'border-[#80E5FF] bg-[#122C36] text-[#E8FAFF]'
+                              : iceTargets.length > 0
+                                ? 'border-[#33697A] bg-[#0F2026] text-[#BEEFFF] hover:bg-[#142A33]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Snowflake className="h-4 w-4 shrink-0 text-[#8AE8FF]" />
+                            Ожеледиця 1×3 ({newPackSpellChargesFor(inspectedPiece, 'ice_sheet')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : iceTargets.length > 0
+                                  ? abilityMode?.kind === 'ice_sheet'
+                                    ? `${wallOrientation === 'h' ? '↔' : '↕'} лінія`
+                                    : 'Готово'
+                                  : 'Недоступно'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'soul_link') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={soulLinkTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setAbilityMode(abilityMode?.kind === 'soul_link' ? null : { kind: 'soul_link' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'soul_link'
+                              ? 'border-[#C866EB] bg-[#2D1436] text-[#F9E8FF]'
+                              : soulLinkTargets.length > 0
+                                ? 'border-[#642C7A] bg-[#201026] text-[#E6BDF5] hover:bg-[#281430]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Link2 className="h-4 w-4 shrink-0 text-[#D47DF5]" />
+                            Кайдани душі ({newPackSpellChargesFor(inspectedPiece, 'soul_link')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : soulLinkTargets.length > 0
+                                  ? abilityMode?.kind === 'soul_link'
+                                    ? 'Оберіть ціль'
+                                    : `${soulLinkTargets.length} пар.`
+                                  : 'Немає пар'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'earthquake') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={earthquakeTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setHoveredStormCenter(null);
+                            setAbilityMode(abilityMode?.kind === 'earthquake' ? null : { kind: 'earthquake' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'earthquake'
+                              ? 'border-[#D99B52] bg-[#332210] text-[#FFF0DC]'
+                              : earthquakeTargets.length > 0
+                                ? 'border-[#6E4D24] bg-[#24180C] text-[#F0CFA5] hover:bg-[#2E1F0F]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Mountain className="h-4 w-4 shrink-0 text-[#E5AE63]" />
+                            Землетрус 1×4 ({newPackSpellChargesFor(inspectedPiece, 'earthquake')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : earthquakeTargets.length > 0
+                                  ? abilityMode?.kind === 'earthquake'
+                                    ? `${wallOrientation === 'h' ? '↔' : '↕'} 4 кл.`
+                                    : 'Готово'
+                                  : 'Недоступно'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'frailty_curse') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={frailtyTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setAbilityMode(abilityMode?.kind === 'frailty_curse' ? null : { kind: 'frailty_curse' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'frailty_curse'
+                              ? 'border-[#A66BEB] bg-[#241536] text-[#F2E8FF]'
+                              : frailtyTargets.length > 0
+                                ? 'border-[#54347A] bg-[#191026] text-[#DDC4FA] hover:bg-[#211533]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <ShieldAlert className="h-4 w-4 shrink-0 text-[#BA87F5]" />
+                            Крихкість ({newPackSpellChargesFor(inspectedPiece, 'frailty_curse')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : frailtyTargets.length > 0
+                                  ? abilityMode?.kind === 'frailty_curse'
+                                    ? 'Оберіть ціль'
+                                    : `${frailtyTargets.length} вор.`
+                                  : 'Немає в рад. 4'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+
+                    {hasNewPackSpellCharges(inspectedPiece, 'holy_purge') && (
+                      <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                        <button
+                          type="button"
+                          disabled={holyPurgeTargets.length === 0}
+                          onClick={() => {
+                            setSelectedUid(inspectedPiece.uid);
+                            setHoveredStormCenter(null);
+                            setAbilityMode(abilityMode?.kind === 'holy_purge' ? null : { kind: 'holy_purge' });
+                          }}
+                          className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                            abilityMode?.kind === 'holy_purge'
+                              ? 'border-[#F5D67A] bg-[#362C12] text-[#FFF8DE]'
+                              : holyPurgeTargets.length > 0
+                                ? 'border-[#7D6A2E] bg-[#241E0E] text-[#F5E0A2] hover:bg-[#2E2611]'
+                                : 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 font-medium">
+                            <Sun className="h-4 w-4 shrink-0 text-[#FFE07D]" />
+                            Очищення 3×3 ({newPackSpellChargesFor(inspectedPiece, 'holy_purge')})
+                          </span>
+                          <span className="font-mono text-[11px]">
+                            {isSilencedByZone(inspectedPiece, battle.silenceZones)
+                              ? 'Безмов’я'
+                              : (inspectedPiece.panicTurns ?? 0) > 0
+                                ? 'Паніка'
+                                : holyPurgeTargets.length > 0
+                                  ? abilityMode?.kind === 'holy_purge'
+                                    ? 'Оберіть центр'
+                                    : 'Готово'
+                                  : 'Недоступно'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
                 {/* Mortar Artillery Shell */}
                 {inspectedPiece.side === 'player' &&
                   hasSpecialSpell(inspectedPiece, 'mortar_shell') &&
@@ -4567,6 +5476,41 @@ export const BattleView: React.FC<BattleViewProps> = ({
                         </span>
                         <span className="font-mono text-[11px]">
                           {(inspectedPiece.hornMode ?? 'defense') === 'attack' ? 'Зараз: АТК' : 'Зараз: ОБР'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+
+                {/* Heavy Crossbowman Entrench Toggle */}
+                {inspectedPiece.side === 'player' &&
+                  inspectedPiece.type === 'heavy_crossbowman' &&
+                  canUseSpecialActions && (
+                    <div className="space-y-2 border-t border-[#2A231C] pt-3">
+                      <button
+                        type="button"
+                        disabled={!canToggleEntrench(battle, inspectedPiece.uid)}
+                        onClick={() => {
+                          const nextState = applyToggleEntrench(battle, inspectedPiece.uid, true);
+                          soundEngine.playMove();
+                          if (nextState.inCheck) soundEngine.playCheck();
+                          finishPlayerAction(nextState);
+                        }}
+                        className={`flex min-h-[42px] w-full items-center justify-between gap-2 rounded border px-3 py-1.5 text-left text-xs transition-colors ${
+                          !canToggleEntrench(battle, inspectedPiece.uid)
+                            ? 'cursor-not-allowed border-[#2A231C] bg-[#15120F] text-[#726757]'
+                            : inspectedPiece.entrenched
+                              ? 'border-[#6E5B37] bg-[#241E12] text-[#F1DFBA] hover:bg-[#302818]'
+                              : 'border-[#3E6E4E] bg-[#14261B] text-[#C6F0D4] hover:bg-[#1B3324]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 font-medium">
+                          <ShieldCheck className="h-4 w-4 shrink-0 text-[#7AD99E]" />
+                          {inspectedPiece.entrenched
+                            ? 'Згорнути окоп (повернути рух)'
+                            : 'Окопатися з павезою'}
+                        </span>
+                        <span className="font-mono text-[11px]">
+                          {inspectedPiece.entrenched ? 'В окопі' : 'На марші'}
                         </span>
                       </button>
                     </div>

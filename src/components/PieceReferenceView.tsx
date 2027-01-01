@@ -72,6 +72,7 @@ const NON_MAGE_SPECIAL_TYPES = new Set<PieceType>([
   'mortar',
   'banner_bearer',
   'hornblower',
+  'heavy_crossbowman',
 ]);
 
 function matchesFilter(type: PieceType, filter: ReferenceFilter): boolean {

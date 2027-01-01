@@ -42,7 +42,7 @@ export const RECRUIT_PROMOTIONS: PieceType[] = [
   'archmage', 'alchemist', 'philosopher',
   'cleric', 'mage', 'warlock', 'ward_mage', 'sculptor', 'telepath', 'pyromancer', 'storm_mage', 'druid', 'spellbreaker', 'rift_mage', 'chronomancer', 'geomancer', 'blood_mage', 'inquisitor', 'necromancer', 'elementalist', 'illusionist',
   'mortar', 'battering_ram', 'banner_bearer', 'hornblower', 'engineer', 'guard', 'gold_general', 'silver_general', 'vizier', 'advisor', 'jester', 'mann', 'general', 'alfil', 'xiangqi_elephant', 'adventurer',
-  'arcane_archer', 'ranger', 'crossbowman', 'archer', 'medic', 'shieldbearer',
+  'arcane_archer', 'ranger', 'arquebusier', 'cossack_plastun', 'fire_thrower', 'heavy_crossbowman', 'crossbowman', 'archer', 'slinger', 'medic', 'shieldbearer', 'legionary', 'pikeman', 'doppelsoeldner', 'berserker',
   'grenadier', 'skirmisher', 'halberdier', 'stormtrooper', 'light_infantry', 'soldier', 'spearman', 'lance', 'shogi_knight', 'xiangqi_soldier', 'swordsman',
   'trapper', 'builder', 'caravaneer', 'merchant', 'thief', 'digger', 'pawn', 'militia',
 ];
@@ -71,6 +71,14 @@ export const ADVENTURER_BONUS_SPELLS: SpecialAbilityKind[] = [
   'raise_skeleton',
   'place_trap',
   'build_barricade',
+  'fear_aura',
+  'silence_zone',
+  'darkness_zone',
+  'ice_sheet',
+  'soul_link',
+  'earthquake',
+  'frailty_curse',
+  'holy_purge',
 ];
 
 export const SPECIAL_SPELL_LABELS: Record<SpecialAbilityKind, string> = {
@@ -107,6 +115,15 @@ export const SPECIAL_SPELL_LABELS: Record<SpecialAbilityKind, string> = {
   mortar_shell: 'Навісний обстріл Мортири (через перешкоди)',
   banner_aura: 'Аура штандарту полку (+2 d20 та стійкість)',
   horn_rhythm: 'Бойовий горн (Сурма Наступу / Дзвін Стояння)',
+  entrench: 'Окопування з павезою (захист від стріл і стрільба на 6 кл.)',
+  fear_aura: 'Жах (паніка 3×3 на 2 ходи, d20 < 12)',
+  silence_zone: 'Безмов’я (блок магії й пороху 3×3, 2 ходи)',
+  darkness_zone: 'Завіса темряви (блокує постріли 3×3, 2 ходи)',
+  ice_sheet: 'Ожеледиця (ковзання 1×3, гасить смолу)',
+  soul_link: 'Кайдани душі (зв’язок болю, d20 < 11)',
+  earthquake: 'Землетрус (розлом 1×4, руйнує укріплення)',
+  frailty_curse: 'Прокляття крихкості (-3 d20, +1 шкода)',
+  holy_purge: 'Вогонь очищення (знімає дебафи, б’є прикликів)',
 };
 
 export function getAdventurerLevelStats(level: number, bonusSpell?: SpecialAbilityKind): {
@@ -151,6 +168,14 @@ export const ARCHMAGE_SPELL_KINDS: SpecialAbilityKind[] = [
   'summon_illusion',
   'place_trap',
   'build_barricade',
+  'fear_aura',
+  'silence_zone',
+  'darkness_zone',
+  'ice_sheet',
+  'soul_link',
+  'earthquake',
+  'frailty_curse',
+  'holy_purge',
 ];
 
 export function createArchmageSpells(): Partial<Record<SpecialAbilityKind, number>> {
@@ -180,7 +205,57 @@ export function createArchmageSpells(): Partial<Record<SpecialAbilityKind, numbe
     summon_illusion: 3,
     place_trap: 3,
     build_barricade: 3,
+    fear_aura: 3,
+    silence_zone: 3,
+    darkness_zone: 3,
+    ice_sheet: 3,
+    soul_link: 3,
+    earthquake: 3,
+    frailty_curse: 3,
+    holy_purge: 3,
   };
+}
+
+export const NEW_PACK_SPELL_KINDS: SpecialAbilityKind[] = [
+  'fear_aura',
+  'silence_zone',
+  'darkness_zone',
+  'ice_sheet',
+  'soul_link',
+  'earthquake',
+  'frailty_curse',
+  'holy_purge',
+];
+
+export function createPackSpells(type: PieceType): Partial<Record<SpecialAbilityKind, number>> | undefined {
+  switch (type) {
+    case 'necromancer':
+      return { fear_aura: 1, frailty_curse: 1 };
+    case 'warlock':
+      return { fear_aura: 1, soul_link: 1 };
+    case 'inquisitor':
+      return { silence_zone: 1, holy_purge: 1 };
+    case 'spellbreaker':
+      return { silence_zone: 1 };
+    case 'illusionist':
+      return { darkness_zone: 1 };
+    case 'telepath':
+      return { darkness_zone: 1 };
+    case 'elementalist':
+      return { ice_sheet: 1 };
+    case 'storm_mage':
+      return { ice_sheet: 1 };
+    case 'blood_mage':
+      return { soul_link: 1 };
+    case 'geomancer':
+      return { earthquake: 2 };
+    case 'alchemist':
+      return { frailty_curse: 1 };
+    case 'cleric':
+      return { holy_purge: 2 };
+    default:
+      return undefined;
+  }
 }
 
 export const PIECE_DEFS: Record<PieceType, PieceDefinition> = {
@@ -354,6 +429,22 @@ export const PIECE_DEFS: Record<PieceType, PieceDefinition> = {
     maxRetreats: 1,
     promotionOptions: STANDARD_PROMOTIONS,
   },
+  pikeman: {
+    type: 'pikeman',
+    name: 'Пікінер',
+    shortName: 'Пікін.',
+    category: 'frontline',
+    hireCost: 135,
+    acquisitionNote: 'Найм у загоні · 135 з. або табір',
+    value: 195,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Б’є на 1 або 2 клітинки прямо вперед (через порожню проміжну клітинку).',
+    specialSummary:
+      'Терція проти кінноти й тарана: входить у Стіну щитів. Коли вершник, колісниця чи таран атакує Пікінера, нападник кидає d20 (≥ 12, а якщо поруч є інший Пікінер чи Щитник — ≥ 14); при провалі атака зривається, а нападник оглушується на 1 хід.',
+    maxRevives: 0,
+    maxRetreats: 0,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
   halberdier: {
     type: 'halberdier',
     name: 'Алебардщик',
@@ -416,6 +507,24 @@ export const PIECE_DEFS: Record<PieceType, PieceDefinition> = {
     rangedRange: 3,
     promotionOptions: STANDARD_PROMOTIONS,
   },
+  slinger: {
+    type: 'slinger',
+    name: 'Пращник',
+    shortName: 'Пращ.',
+    category: 'frontline',
+    hireCost: 115,
+    acquisitionNote: 'Найм у загоні · 115 з. або табір',
+    value: 170,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Б’є по діагоналі вперед на 1 клітинку (з взяттям на проході).',
+    specialSummary:
+      '5 каменів із пращі на відстань до 4 кл. (на пагорбі — 5). Легкі цілі вражає на d20 ≥ 7, а важким і укріпленим збиває позицію: окопаному Тяжкому арбалетчику розбиває окоп і приголомшує на 1 хід, Мортирі розхитує лафет і приголомшує, Щитника й броньованих (2+ уд.) приголомшує на 1 хід.',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxRangedAttacks: 5,
+    rangedRange: 4,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
   crossbowman: {
     type: 'crossbowman',
     name: 'Арбалетчик',
@@ -431,6 +540,131 @@ export const PIECE_DEFS: Record<PieceType, PieceDefinition> = {
     maxRetreats: 0,
     maxRangedAttacks: 1,
     rangedRange: 4,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  heavy_crossbowman: {
+    type: 'heavy_crossbowman',
+    name: 'Тяжкий арбалетчик',
+    shortName: 'Т. арбал.',
+    category: 'frontline',
+    hireCost: 195,
+    acquisitionNote: 'Найм у загоні · 195 з. або табір',
+    value: 265,
+    moveSummary: 'Без окопу — як пішак: 1 клітинка вперед (зі старту — до 2); окопаний не може рухатись.',
+    captureSummary: 'Без окопу б’є по діагоналі вперед на 1 клітинку (з взяттям на проході); окопаний у ближньому бою не б’є.',
+    specialSummary:
+      'Має 4 важкі болти й б’є далі за простого арбалетчика — на відстань до 6 клітинок (на пагорбі — 7), але може стріляти ЛИШЕ окопавшись (дія «Окопатися»). Окопаний ховається за павезою: має повний захист від ворожих стріл (і d20 ≥ 10 від магічних стріл), але втрачає рух до згортання окопу.',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxRangedAttacks: 4,
+    rangedRange: 6,
+    maxSpecialCharges: 0,
+    specialKind: 'entrench',
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  arquebusier: {
+    type: 'arquebusier',
+    name: 'Аркебузир',
+    shortName: 'Аркеб.',
+    category: 'frontline',
+    hireCost: 185,
+    acquisitionNote: 'Найм у загоні · 185 з. або табір',
+    value: 255,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Б’є по діагоналі вперед на 1 клітинку (з взяттям на проході).',
+    specialSummary:
+      '3 порохові заряди (дальність 5 кл., на пагорбі — 6). Бронебійний постріл ігнорує Стіну щитів, щити, відступ Щитника й павезу окопаного арбалетчика та знімає 2 од. броні за раз! Після пострілу 1 хід перезаряджається (Інженер може перезарядити миттєво).',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxRangedAttacks: 3,
+    rangedRange: 5,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  cossack_plastun: {
+    type: 'cossack_plastun',
+    name: 'Козацький пластун',
+    shortName: 'Пластун',
+    category: 'frontline',
+    hireCost: 155,
+    acquisitionNote: 'Найм у загоні · 155 з. або табір',
+    value: 220,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2); форсує річки вбрід без мостів.',
+    captureSummary: 'Б’є по діагоналі вперед на 1 клітинку (з взяттям на проході).',
+    specialSummary:
+      '2 постріли з самопала на відстань до 3 кл. (на пагорбі — 4). Після кожного пострілу автоматично відходить на 1 клітинку назад (якщо позаду вільно й це не відкриває шах Королю). Без зупинки долає річки.',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxRangedAttacks: 2,
+    rangedRange: 3,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  legionary: {
+    type: 'legionary',
+    name: 'Легіонер',
+    shortName: 'Легіон.',
+    category: 'frontline',
+    hireCost: 160,
+    acquisitionNote: 'Найм у загоні · 160 з. або табір',
+    value: 230,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Б’є по діагоналі вперед на 1 клітинку (з взяттям на проході).',
+    specialSummary:
+      '1 кидок пілума на 2 кл. (на пагорбі — 3): влучання в Щитника або окопаного арбалетчика назавжди ламає щит / павезу. Утворює Стіну щитів; поруч з іншим Легіонером діє Черепаха (+3 DC проти стріл).',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxRangedAttacks: 1,
+    rangedRange: 2,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  doppelsoeldner: {
+    type: 'doppelsoeldner',
+    name: 'Дворучник',
+    shortName: 'Дворуч.',
+    category: 'frontline',
+    hireCost: 165,
+    acquisitionNote: 'Найм у загоні · 165 з. або табір',
+    value: 235,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Размашистий удар дворучником: б’є прямо вперед і по діагоналі вперед (руйнує загородження).',
+    specialSummary:
+      'Прорив ладу: ігнорує ворожі редути та відступ щитом (Щитника), проламуючи оборону в ближньому бою. Не має власного щита проти стріл.',
+    maxRevives: 0,
+    maxRetreats: 0,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  berserker: {
+    type: 'berserker',
+    name: 'Берсерк',
+    shortName: 'Берсерк',
+    category: 'frontline',
+    hireCost: 175,
+    acquisitionNote: 'Найм у загоні · 175 з. або табір',
+    value: 250,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Б’є прямо вперед і по діагоналі вперед на 1 клітинку (з взяттям на проході).',
+    specialSummary:
+      'Шал: витримує 2 удари (переживає 1 смертельне влучання), несприйнятливий до страху (Наказ: відступ), відкидання (Громова хвиля, таран) та приголомшення пращею. Поранений (1 од. міцності) ігнорує відступ щитом ворога.',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxHits: 2,
+    promotionOptions: STANDARD_PROMOTIONS,
+  },
+  fire_thrower: {
+    type: 'fire_thrower',
+    name: 'Смоляник',
+    shortName: 'Смолян.',
+    category: 'frontline',
+    hireCost: 150,
+    acquisitionNote: 'Найм у загоні · 150 з. або табір',
+    value: 215,
+    moveSummary: 'Як пішак: 1 клітинка вперед (зі стартового ряду — до 2).',
+    captureSummary: 'Б’є по діагоналі вперед на 1 клітинку (з взяттям на проході).',
+    specialSummary:
+      '2 горщики зі смолою на 2 кл. (на пагорбі — 3): кидається на будь-яку клітинку, руйнує вороже загородження чи редут, збиває окоп арбалетчика й лафет мортири та підпалює клітинку на 2 ходи (d20 < 12 — 1 опік ворогу, союзники не горять).',
+    maxRevives: 0,
+    maxRetreats: 0,
+    maxRangedAttacks: 2,
+    rangedRange: 2,
     promotionOptions: STANDARD_PROMOTIONS,
   },
   ranger: {
@@ -1620,8 +1854,8 @@ export const PIECE_DEFS: Record<PieceType, PieceDefinition> = {
 
 export const ALL_PIECE_TYPES: PieceType[] = [
   'recruit', 'militia', 'pawn', 'swordsman', 'spearman', 'lance', 'shogi_knight', 'xiangqi_soldier', 'light_infantry', 'skirmisher', 'grenadier',
-  'soldier', 'shieldbearer', 'halberdier', 'stormtrooper', 'medic',
-  'archer', 'crossbowman', 'ranger', 'arcane_archer', 'trapper', 'builder',
+  'soldier', 'shieldbearer', 'legionary', 'pikeman', 'doppelsoeldner', 'berserker', 'halberdier', 'stormtrooper', 'medic',
+  'slinger', 'archer', 'crossbowman', 'heavy_crossbowman', 'arquebusier', 'cossack_plastun', 'fire_thrower', 'ranger', 'arcane_archer', 'trapper', 'builder',
   'caravaneer', 'merchant', 'thief', 'digger', 'skeleton', 'elemental_pawn', 'stone_pawn', 'iron_pawn',
   'adventurer', 'alfil', 'xiangqi_elephant', 'general', 'advisor', 'vizier', 'jester', 'mann', 'engineer', 'banner_bearer', 'hornblower', 'silver_general', 'gold_general',
   'xiangqi_horse', 'camel_rider', 'jaeger_rider', 'dragoon', 'chariot', 'cannon', 'battering_ram', 'mortar', 'foot_guard', 'marshal', 'dragon_horse', 'dragon_king', 'griffon', 'nightrider', 'mameluke', 'guard',
@@ -1663,6 +1897,8 @@ export const TRAINING_CAMPS: TrainingCampDefinition[] = [
       { type: 'soldier', baseCost: 80, priceIncrement: 10 },
       { type: 'light_infantry', baseCost: 85, priceIncrement: 15 },
       { type: 'stormtrooper', baseCost: 105, priceIncrement: 15 },
+      { type: 'doppelsoeldner', baseCost: 150, priceIncrement: 20 },
+      { type: 'berserker', baseCost: 160, priceIncrement: 20 },
     ],
   },
   {
@@ -1672,6 +1908,8 @@ export const TRAINING_CAMPS: TrainingCampDefinition[] = [
     specialtyLabel: 'Оборона',
     offers: [
       { type: 'shieldbearer', baseCost: 90, priceIncrement: 10 },
+      { type: 'legionary', baseCost: 145, priceIncrement: 20 },
+      { type: 'pikeman', baseCost: 120, priceIncrement: 15 },
       { type: 'halberdier', baseCost: 95, priceIncrement: 15 },
       { type: 'medic', baseCost: 110, priceIncrement: 15 },
       { type: 'guard', baseCost: 135, priceIncrement: 20 },
@@ -1689,8 +1927,13 @@ export const TRAINING_CAMPS: TrainingCampDefinition[] = [
     specialtyLabel: 'Дальній бій',
     offers: [
       { type: 'trapper', baseCost: 80, priceIncrement: 10 },
+      { type: 'slinger', baseCost: 100, priceIncrement: 10 },
       { type: 'archer', baseCost: 115, priceIncrement: 15 },
+      { type: 'cossack_plastun', baseCost: 140, priceIncrement: 15 },
+      { type: 'fire_thrower', baseCost: 135, priceIncrement: 15 },
       { type: 'crossbowman', baseCost: 130, priceIncrement: 15 },
+      { type: 'heavy_crossbowman', baseCost: 175, priceIncrement: 20 },
+      { type: 'arquebusier', baseCost: 170, priceIncrement: 20 },
       { type: 'ranger', baseCost: 155, priceIncrement: 20 },
       { type: 'arcane_archer', baseCost: 205, priceIncrement: 30 },
     ],
